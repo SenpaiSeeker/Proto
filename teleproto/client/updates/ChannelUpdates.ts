@@ -15,6 +15,7 @@ import {
 
 const DIFFERENCE_LIMIT_USER = 100;
 const DIFFERENCE_LIMIT_BOT = 100_000;
+const TOO_LONG_DIFFERENCE_LIMIT = 10_000;
 const PEER_DIALOGS_BATCH = 100;
 const PEER_DIALOGS_KEY = "peerDialogs";
 const JOINED_POLL_MS = 60_000;
@@ -517,18 +518,23 @@ export class ChannelUpdates {
                 for (;;) {
                     const requestPts = tracker.pts.current();
                     const limit = requestPts > 0 ? (this.client._bot ? DIFFERENCE_LIMIT_BOT : DIFFERENCE_LIMIT_USER) : 1;
-                    const diff = await this.invoke(
-                        channelId,
-                        () =>
-                            new Api.updates.GetChannelDifference({
-                                channel: inputChannel,
-                                filter: new Api.ChannelMessagesFilterEmpty(),
-                                pts: Math.max(requestPts, 1),
-                                limit,
-                                force: true,
-                            })
-                    );
+                    const request = (requestLimit: number) =>
+                        new Api.updates.GetChannelDifference({
+                            channel: inputChannel,
+                            filter: new Api.ChannelMessagesFilterEmpty(),
+                            pts: Math.max(requestPts, 1),
+                            limit: requestLimit,
+                            force: true,
+                        });
+                    let diff = await this.invoke(channelId, () => request(limit));
                     if (!current()) return;
+                    if (
+                        diff instanceof Api.updates.ChannelDifferenceTooLong &&
+                        limit < TOO_LONG_DIFFERENCE_LIMIT
+                    ) {
+                        diff = await this.invoke(channelId, () => request(TOO_LONG_DIFFERENCE_LIMIT));
+                        if (!current()) return;
+                    }
                     serverTimeoutS = diff.timeout;
                     await this.applyDifference(channelId, tracker, requestPts, diff, inputChannel);
                     if (!current()) return;
@@ -603,13 +609,15 @@ export class ChannelUpdates {
         const seen = tracker.lastMessageId;
         const messages = diff.messages.filter(isMessage).sort((a, b) => a.id - b.id);
         const recent = seen === undefined ? messages : messages.filter((message) => message.id > seen);
-        this.client._log.warn(`Channel ${channelId} difference is too long, delivering ${recent.length} recent messages and skipping to pts ${next}`);
         const entities = collectEntities(diff.users, diff.chats);
-        await this.recoverTooLongMessages(channelId, tracker, inputChannel, messages, entities);
+        const recovered = await this.recoverTooLongMessages(channelId, tracker, inputChannel, messages, entities);
         for (const message of recent) {
             this.deliver(tracker, new Api.UpdateNewChannelMessage({ message, pts: 0, ptsCount: 0 }), { others: null, entities, missed: true });
         }
         tracker.pts.init(next, true);
+        this.client._log.debug(
+            `Channel ${channelId} difference is too long; delivered ${recent.length + recovered} messages and skipped to pts ${next}`
+        );
     }
 
     private async recoverTooLongMessages(
@@ -618,8 +626,8 @@ export class ChannelUpdates {
         inputChannel: Api.TypeInputChannel | undefined,
         diffMessages: Api.TypeMessage[],
         entities: EntityMap
-    ): Promise<void> {
-        if (!(inputChannel instanceof Api.InputChannel)) return;
+    ): Promise<number> {
+        if (!(inputChannel instanceof Api.InputChannel)) return 0;
         const peer = new Api.InputPeerChannel({
             channelId: inputChannel.channelId,
             accessHash: inputChannel.accessHash,
@@ -653,6 +661,7 @@ export class ChannelUpdates {
                 !(result instanceof Api.messages.ChannelMessages)
             )
                 break;
+
             this.client._entityCache.add(result);
             await this.host.saveEntities(result);
             const batch = result.messages
@@ -672,6 +681,7 @@ export class ChannelUpdates {
         if (recovered > 0) {
             this.client._log.debug(`Channel ${channelId} recovered ${recovered} missed messages after a long difference`);
         }
+        return recovered;
     }
 
     private scheduleRetry(channelId: string, tracker: ChannelTracker) {

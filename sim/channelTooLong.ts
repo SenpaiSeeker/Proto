@@ -70,7 +70,7 @@ function message(id: number, channelId: string): Api.Message {
     } as never);
 }
 
-function stubRequests(channelId: string, historyIds: number[]): Internals["invoke"] {
+function stubTooLongRequests(channelId: string, historyIds: number[]): Internals["invoke"] {
     return async (_channelId, create) => {
         const request = create() as { className?: string };
         if (request instanceof Api.updates.GetChannelDifference) {
@@ -97,6 +97,35 @@ function stubRequests(channelId: string, historyIds: number[]): Internals["invok
     };
 }
 
+function stubFullDifferenceAfterRetry(channelId: string): Internals["invoke"] {
+    return async (_channelId, create) => {
+        const request = create() as { className?: string; limit?: number };
+        if (request instanceof Api.updates.GetChannelDifference) {
+            if ((request.limit ?? 0) <= 100) {
+                return new Api.updates.ChannelDifferenceTooLong({
+                    final: true,
+                    pts: 600,
+                    timeout: 0,
+                    dialog: new Api.Dialog({ pts: 1200, topMessage: 600 } as never),
+                    messages: [],
+                    chats: [],
+                    users: [],
+                } as never);
+            }
+            return new Api.updates.ChannelDifference({
+                final: true,
+                pts: 900,
+                timeout: 0,
+                newMessages: [message(502, channelId), message(501, channelId)],
+                otherUpdates: [],
+                chats: [],
+                users: [],
+            } as never);
+        }
+        throw new Error(`unexpected request ${request.className ?? "unknown"}`);
+    };
+}
+
 async function testRecoversWithBaseline(): Promise<void> {
     const dispatched: number[] = [];
     const { client, updates, internals } = makeUpdates(dispatched);
@@ -107,7 +136,7 @@ async function testRecoversWithBaseline(): Promise<void> {
     internals.watched.set(channelId, 1);
     client.getInputEntity = async () =>
         new Api.InputPeerChannel({ channelId: bigInt(channelId), accessHash: bigInt(0) });
-    internals.invoke = stubRequests(channelId, [590, 580]);
+    internals.invoke = stubTooLongRequests(channelId, [590, 580]);
 
     await internals.fetchDifferenceOnce(channelId, tracker);
 
@@ -127,7 +156,7 @@ async function testRecoversWithoutBaseline(): Promise<void> {
     internals.watched.set(channelId, 1);
     client.getInputEntity = async () =>
         new Api.InputPeerChannel({ channelId: bigInt(channelId), accessHash: bigInt(0) });
-    internals.invoke = stubRequests(channelId, [590, 580]);
+    internals.invoke = stubTooLongRequests(channelId, [590, 580]);
 
     await internals.fetchDifferenceOnce(channelId, tracker);
 
@@ -153,10 +182,33 @@ function testPersistsLastMessageId(): void {
     second.updates.stop();
 }
 
+async function testFullDifferenceAfterRetry(): Promise<void> {
+    logs.length = 0;
+    const dispatched: number[] = [];
+    const { client, updates, internals } = makeUpdates(dispatched);
+    const channelId = "555555558";
+    const tracker = internals.tracker(channelId);
+    tracker.pts.init(100);
+    tracker.lastMessageId = 500;
+    internals.watched.set(channelId, 1);
+    client.getInputEntity = async () =>
+        new Api.InputPeerChannel({ channelId: bigInt(channelId), accessHash: bigInt(0) });
+    internals.invoke = stubFullDifferenceAfterRetry(channelId);
+
+    await internals.fetchDifferenceOnce(channelId, tracker);
+
+    assert.deepEqual(dispatched, [501, 502]);
+    assert.equal(tracker.lastMessageId, 502);
+    assert.equal(tracker.pts.current(), 900);
+    assert.ok(!logs.some((entry) => entry.includes("difference is too long")));
+    updates.stop();
+}
+
 async function main(): Promise<void> {
     await testRecoversWithBaseline();
     await testRecoversWithoutBaseline();
     testPersistsLastMessageId();
+    await testFullDifferenceAfterRetry();
     console.log("channel too long recovery: OK");
 }
 
