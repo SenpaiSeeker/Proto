@@ -156,6 +156,36 @@ timer/RPC loop and the repeated stack trace while leaving valid channel
 difference processing unchanged. `sim/staleChannel.ts` covers invalid,
 transient and valid resolution paths against the new `ChannelUpdates` class.
 
+## 8. Long channel differences recover missed messages
+
+`teleproto/client/updates/ChannelUpdates.ts`,
+`teleproto/client/updates/UpdateManager.ts`, and
+`teleproto/sessions/Abstract.ts`
+
+Upstream answers `updates.getChannelDifference` with
+`updates.channelDifferenceTooLong` when Telegram cannot fit the missed updates
+into the 100-message user limit. Upstream only delivered messages newer than
+an in-memory `lastMessageId`, then jumped to `dialog.pts`. On a fresh tracker
+`lastMessageId` was `undefined`, so nothing was delivered at all and the
+warning read `delivering 0 recent messages`.
+
+The fork now keeps the per-channel last delivered message ID in the saved
+update state. The new `channelLastMessageIds` field is optional, so sessions
+written by older builds still load. When a long difference arrives:
+
+- messages already returned in `diff.messages` are delivered even when the
+  tracker has no baseline (marked `missed: true`),
+- older messages are fetched with `messages.getHistory` using
+  `minId = lastMessageId` and `maxId = oldest message in diff.messages`,
+  paged from newest to oldest,
+- paging is bounded to 10 requests of 100 messages (and to a single page when
+  there is no baseline). This keeps recovery predictable with 100 clients in
+  one process instead of replaying an entire channel history,
+- PTS still moves to `dialog.pts`, so the client ends up at the server's state.
+
+`sim/channelTooLong.ts` covers recovery with and without a baseline and the
+session round-trip for the new field.
+
 ## Regression coverage
 
 `sim/staleChannel.ts` runs against the 1.233 update manager:
@@ -163,6 +193,13 @@ transient and valid resolution paths against the new `ChannelUpdates` class.
 ```bash
 /root/TgUserBot/node_modules/.bin/tsx sim/staleChannel.ts
 # stale channel regression: OK
+```
+
+`sim/channelTooLong.ts` covers long-difference recovery:
+
+```bash
+/root/TgUserBot/node_modules/.bin/tsx sim/channelTooLong.ts
+# channel too long recovery: OK
 ```
 
 `sim/scale500.ts` was updated for the 1.233 network stack. It builds 500

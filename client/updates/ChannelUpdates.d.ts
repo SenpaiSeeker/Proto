@@ -1,6 +1,10 @@
 import { Api } from "../../tl";
 import type { TelegramClient } from "../TelegramClient";
 import { type DispatchPayload, type PtsUpdate } from "./updateKinds";
+export interface ChannelSnapshot {
+    channels: Record<string, number>;
+    lastMessageIds: Record<string, number>;
+}
 export interface ChannelPollingState {
     pendingRequests: number;
     activeRequests: number;
@@ -26,6 +30,7 @@ export declare class ChannelUpdates {
     private readonly host;
     private readonly trackers;
     private readonly stored;
+    private readonly storedLastMessageIds;
     private readonly watched;
     private readonly scheduler;
     private readonly requests;
@@ -36,8 +41,8 @@ export declare class ChannelUpdates {
     start(): void;
     stop(): void;
     reset(): void;
-    restore(channels: Record<string, number> | undefined): void;
-    snapshot(): Record<string, number>;
+    restore(channels: Record<string, number> | undefined, lastMessageIds?: Record<string, number>): void;
+    snapshot(): ChannelSnapshot;
     feed(update: PtsUpdate, payload: DispatchPayload): void;
     applyAffected(channelId: string, pts: number, ptsCount: number): void;
     tooLong(update: Api.UpdateChannelTooLong, fromDifference: boolean): void;
@@ -58,6 +63,7 @@ export declare class ChannelUpdates {
     private fetchDifferenceOnce;
     private resetPts;
     private applyDifference;
+    private recoverTooLongMessages;
     private scheduleRetry;
     private schedulePoll;
     private resolve;

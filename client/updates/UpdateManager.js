@@ -179,7 +179,7 @@ var UpdateManager = class {
 			if (resume) {
 				this.client._log.info(`Resuming updates from saved state pts=${stored.pts} qts=${stored.qts} date=${stored.date}`);
 				this.refreshFromState(stored);
-				this.channels.restore(stored.channels);
+				this.channels.restore(stored.channels, stored.channelLastMessageIds);
 			} else {
 				if (stored && stored.pts > 0) this.client._log.info("Skipping the updates missed while offline");
 				this.refreshFromState(await this.client.api.updates.getState());
@@ -257,9 +257,11 @@ var UpdateManager = class {
 		clearTimeout(this.saveTimer);
 		this.saveTimer = void 0;
 		if (!this.state) return;
+		const channels = this.channels.snapshot();
 		const snapshot = {
 			...this.state,
-			channels: this.channels.snapshot()
+			channels: channels.channels,
+			channelLastMessageIds: channels.lastMessageIds
 		};
 		try {
 			this.client.session.setUpdateState(snapshot);

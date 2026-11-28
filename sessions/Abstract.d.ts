@@ -7,6 +7,7 @@ export interface StoredUpdateState {
     date: number;
     seq: number;
     channels: Record<string, number>;
+    channelLastMessageIds?: Record<string, number>;
 }
 export declare abstract class Session {
     /**
