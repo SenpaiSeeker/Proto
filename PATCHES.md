@@ -2,8 +2,8 @@
 
 This repository is a fork of [`sanyok12345/teleproto`](https://github.com/sanyok12345/teleproto)
 prepared for a deployment that runs **500 userbot clients + 1 parent bot in a
-single Node.js process**. The fork is based on upstream **v1.233.0** (layer
-233) and re-applies the non-blocking/scale fixes that still matter after
+single Node.js process**. The fork is based on upstream **v1.234.0** (layer
+234) and re-applies the non-blocking/scale fixes that still matter after
 upstream's transport, media, update-manager and platform-domain refactor.
 
 Everything else is upstream code.
@@ -13,7 +13,7 @@ Everything else is upstream code.
 `teleproto/tl/core/GZIPPacked.ts`, `teleproto/tl/core/RPCResult.ts`,
 `teleproto/network/mtproto/MessageRouter.ts`, `teleproto/network/session/Session.ts`
 
-Upstream 1.233 decompresses `gzip_packed` payloads with the synchronous
+Upstream 1.234 decompresses `gzip_packed` payloads with the synchronous
 `cifrante` decompressor while routing incoming messages. Telegram gzips large update containers and RPC
 results, so a single message could block the event loop for the duration of
 the decompression.
