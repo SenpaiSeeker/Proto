@@ -169,9 +169,15 @@ an in-memory `lastMessageId`, then jumped to `dialog.pts`. On a fresh tracker
 `lastMessageId` was `undefined`, so nothing was delivered at all and the
 warning read `delivering 0 recent messages`.
 
-The fork now keeps the per-channel last delivered message ID in the saved
+The fork first retries `updates.getChannelDifference` with a larger limit
+(`10000`, allowed by the API up to `100000`). Busy channels then return a full
+`updates.channelDifference` with all missed messages and updates, so the PTS
+moves to the server's value without skipping anything and without a warning.
+
+The fork also keeps the per-channel last delivered message ID in the saved
 update state. The new `channelLastMessageIds` field is optional, so sessions
-written by older builds still load. When a long difference arrives:
+written by older builds still load. Only when the larger limit is still too
+long does the bounded history recovery run:
 
 - messages already returned in `diff.messages` are delivered even when the
   tracker has no baseline (marked `missed: true`),
@@ -183,8 +189,12 @@ written by older builds still load. When a long difference arrives:
   one process instead of replaying an entire channel history,
 - PTS still moves to `dialog.pts`, so the client ends up at the server's state.
 
-`sim/channelTooLong.ts` covers recovery with and without a baseline and the
-session round-trip for the new field.
+The former `WARNING` line is now `DEBUG` and reports how many messages were
+actually delivered, because reaching the fallback is expected on very busy
+channels rather than an error.
+
+`sim/channelTooLong.ts` covers the large-limit retry, history recovery with and
+without a baseline, and the session round-trip for the new field.
 
 ## Regression coverage
 

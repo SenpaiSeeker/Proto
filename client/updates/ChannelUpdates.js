@@ -11,6 +11,7 @@ const require_client_updates_updateKinds = require("./updateKinds.js");
 // teleproto/client/updates/ChannelUpdates.ts
 const DIFFERENCE_LIMIT_USER = 100;
 const DIFFERENCE_LIMIT_BOT = 1e5;
+const TOO_LONG_DIFFERENCE_LIMIT = 1e4;
 const PEER_DIALOGS_BATCH = 100;
 const PEER_DIALOGS_KEY = "peerDialogs";
 const JOINED_POLL_MS = 6e4;
@@ -396,14 +397,19 @@ var ChannelUpdates = class {
 				for (;;) {
 					const requestPts = tracker.pts.current();
 					const limit = requestPts > 0 ? this.client._bot ? DIFFERENCE_LIMIT_BOT : DIFFERENCE_LIMIT_USER : 1;
-					const diff = await this.invoke(channelId, () => new require_tl_generated_api.Api.updates.GetChannelDifference({
+					const request = (requestLimit) => new require_tl_generated_api.Api.updates.GetChannelDifference({
 						channel: inputChannel,
 						filter: new require_tl_generated_api.Api.ChannelMessagesFilterEmpty(),
 						pts: Math.max(requestPts, 1),
-						limit,
+						limit: requestLimit,
 						force: true
-					}));
+					});
+					let diff = await this.invoke(channelId, () => request(limit));
 					if (!current()) return;
+					if (diff instanceof require_tl_generated_api.Api.updates.ChannelDifferenceTooLong && limit < TOO_LONG_DIFFERENCE_LIMIT) {
+						diff = await this.invoke(channelId, () => request(TOO_LONG_DIFFERENCE_LIMIT));
+						if (!current()) return;
+					}
 					serverTimeoutS = diff.timeout;
 					await this.applyDifference(channelId, tracker, requestPts, diff, inputChannel);
 					if (!current()) return;
@@ -480,9 +486,8 @@ var ChannelUpdates = class {
 		const seen = tracker.lastMessageId;
 		const messages = diff.messages.filter(require_client_updates_updateKinds.isMessage).sort((a, b) => a.id - b.id);
 		const recent = seen === void 0 ? messages : messages.filter((message) => message.id > seen);
-		this.client._log.warn(`Channel ${channelId} difference is too long, delivering ${recent.length} recent messages and skipping to pts ${next}`);
 		const entities = require_client_updates_updateKinds.collectEntities(diff.users, diff.chats);
-		await this.recoverTooLongMessages(channelId, tracker, inputChannel, messages, entities);
+		const recovered = await this.recoverTooLongMessages(channelId, tracker, inputChannel, messages, entities);
 		for (const message of recent) this.deliver(tracker, new require_tl_generated_api.Api.UpdateNewChannelMessage({
 			message,
 			pts: 0,
@@ -493,9 +498,10 @@ var ChannelUpdates = class {
 			missed: true
 		});
 		tracker.pts.init(next, true);
+		this.client._log.debug(`Channel ${channelId} difference is too long; delivered ${recent.length + recovered} messages and skipped to pts ${next}`);
 	}
 	async recoverTooLongMessages(channelId, tracker, inputChannel, diffMessages, entities) {
-		if (!(inputChannel instanceof require_tl_generated_api.Api.InputChannel)) return;
+		if (!(inputChannel instanceof require_tl_generated_api.Api.InputChannel)) return 0;
 		const peer = new require_tl_generated_api.Api.InputPeerChannel({
 			channelId: inputChannel.channelId,
 			accessHash: inputChannel.accessHash
@@ -540,6 +546,7 @@ var ChannelUpdates = class {
 			offsetId = nextOffset;
 		}
 		if (recovered > 0) this.client._log.debug(`Channel ${channelId} recovered ${recovered} missed messages after a long difference`);
+		return recovered;
 	}
 	scheduleRetry(channelId, tracker) {
 		tracker.retryDelayS = require_client_updates_updateKinds.nextRetryDelaySeconds(tracker.retryDelayS);
