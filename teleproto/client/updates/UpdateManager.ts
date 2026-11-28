@@ -233,7 +233,7 @@ export class UpdateManager implements ChannelUpdatesHost {
             if (resume) {
                 this.client._log.info(`Resuming updates from saved state pts=${stored.pts} qts=${stored.qts} date=${stored.date}`);
                 this.refreshFromState(stored);
-                this.channels.restore(stored.channels);
+                this.channels.restore(stored.channels, stored.channelLastMessageIds);
             } else {
                 if (stored && stored.pts > 0) this.client._log.info("Skipping the updates missed while offline");
                 this.refreshFromState(await this.client.api.updates.getState());
@@ -311,7 +311,12 @@ export class UpdateManager implements ChannelUpdatesHost {
         clearTimeout(this.saveTimer);
         this.saveTimer = undefined;
         if (!this.state) return;
-        const snapshot: StoredUpdateState = { ...this.state, channels: this.channels.snapshot() };
+        const channels = this.channels.snapshot();
+        const snapshot: StoredUpdateState = {
+            ...this.state,
+            channels: channels.channels,
+            channelLastMessageIds: channels.lastMessageIds,
+        };
         try {
             this.client.session.setUpdateState(snapshot);
         } catch (error) {

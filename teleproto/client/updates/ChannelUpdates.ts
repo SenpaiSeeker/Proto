@@ -9,6 +9,7 @@ import {
     isMessage,
     nextRetryDelaySeconds,
     type DispatchPayload,
+    type EntityMap,
     type PtsUpdate,
 } from "./updateKinds";
 
@@ -18,7 +19,14 @@ const PEER_DIALOGS_BATCH = 100;
 const PEER_DIALOGS_KEY = "peerDialogs";
 const JOINED_POLL_MS = 60_000;
 const PROBE_MAX_PAGES = 50;
+const TOO_LONG_HISTORY_LIMIT = 100;
+const TOO_LONG_HISTORY_MAX_PAGES = 10;
 const FLOOD_WAIT = /^FLOOD_(?:PREMIUM_)?WAIT(?:_|$)/;
+
+export interface ChannelSnapshot {
+    channels: Record<string, number>;
+    lastMessageIds: Record<string, number>;
+}
 
 export interface ChannelPollingState {
     pendingRequests: number;
@@ -79,6 +87,7 @@ type ChannelResolution =
 export class ChannelUpdates {
     private readonly trackers = new Map<string, ChannelTracker>();
     private readonly stored = new Map<string, number>();
+    private readonly storedLastMessageIds = new Map<string, number>();
     private readonly watched = new Map<string, number>();
     private readonly scheduler: ChannelScheduler;
     private readonly requests = new WeakSet<object>();
@@ -116,18 +125,25 @@ export class ChannelUpdates {
     reset() {
         this.trackers.clear();
         this.stored.clear();
+        this.storedLastMessageIds.clear();
     }
 
-    restore(channels: Record<string, number> | undefined) {
+    restore(channels: Record<string, number> | undefined, lastMessageIds?: Record<string, number>) {
         for (const [channelId, pts] of Object.entries(channels ?? {})) this.stored.set(channelId, pts);
+        for (const [channelId, id] of Object.entries(lastMessageIds ?? {})) this.storedLastMessageIds.set(channelId, id);
     }
 
-    snapshot(): Record<string, number> {
-        const channels: Record<string, number> = Object.fromEntries(this.stored);
+    snapshot(): ChannelSnapshot {
+        const channels = new Map(this.stored);
+        const lastMessageIds = new Map(this.storedLastMessageIds);
         for (const [channelId, tracker] of this.trackers) {
-            if (tracker.pts.inited()) channels[channelId] = tracker.pts.current();
+            if (tracker.pts.inited()) channels.set(channelId, tracker.pts.current());
+            if (tracker.lastMessageId !== undefined) lastMessageIds.set(channelId, tracker.lastMessageId);
         }
-        return channels;
+        return {
+            channels: Object.fromEntries(channels),
+            lastMessageIds: Object.fromEntries(lastMessageIds),
+        };
     }
 
     feed(update: PtsUpdate, payload: DispatchPayload) {
@@ -290,6 +306,7 @@ export class ChannelUpdates {
         if (tracker) return tracker;
         const created: ChannelTracker = {
             retryDelayS: 0,
+            lastMessageId: this.storedLastMessageIds.get(channelId),
             pts: new PtsWaiter({
                 onWaitForSkipped: (ms) => {
                     clearTimeout(created.gapTimer);
@@ -513,7 +530,7 @@ export class ChannelUpdates {
                     );
                     if (!current()) return;
                     serverTimeoutS = diff.timeout;
-                    await this.applyDifference(channelId, tracker, requestPts, diff);
+                    await this.applyDifference(channelId, tracker, requestPts, diff, inputChannel);
                     if (!current()) return;
                     this.host.saveState();
                     if (diff.final) break;
@@ -562,7 +579,8 @@ export class ChannelUpdates {
         channelId: string,
         tracker: ChannelTracker,
         requestPts: number,
-        diff: Api.updates.TypeChannelDifference
+        diff: Api.updates.TypeChannelDifference,
+        inputChannel?: Api.TypeInputChannel
     ) {
         if (diff instanceof Api.updates.ChannelDifferenceEmpty) {
             tracker.pts.init(Math.max(diff.pts, requestPts), true);
@@ -583,16 +601,77 @@ export class ChannelUpdates {
         const dialogPts = diff.dialog instanceof Api.Dialog ? diff.dialog.pts : undefined;
         const next = dialogPts !== undefined && dialogPts > requestPts ? dialogPts : requestPts + 1;
         const seen = tracker.lastMessageId;
-        const recent = seen === undefined ? [] : diff.messages
-            .filter(isMessage)
-            .filter((message) => message.id > seen)
-            .sort((a, b) => a.id - b.id);
+        const messages = diff.messages.filter(isMessage).sort((a, b) => a.id - b.id);
+        const recent = seen === undefined ? messages : messages.filter((message) => message.id > seen);
         this.client._log.warn(`Channel ${channelId} difference is too long, delivering ${recent.length} recent messages and skipping to pts ${next}`);
         const entities = collectEntities(diff.users, diff.chats);
+        await this.recoverTooLongMessages(channelId, tracker, inputChannel, messages, entities);
         for (const message of recent) {
             this.deliver(tracker, new Api.UpdateNewChannelMessage({ message, pts: 0, ptsCount: 0 }), { others: null, entities, missed: true });
         }
         tracker.pts.init(next, true);
+    }
+
+    private async recoverTooLongMessages(
+        channelId: string,
+        tracker: ChannelTracker,
+        inputChannel: Api.TypeInputChannel | undefined,
+        diffMessages: Api.TypeMessage[],
+        entities: EntityMap
+    ): Promise<void> {
+        if (!(inputChannel instanceof Api.InputChannel)) return;
+        const peer = new Api.InputPeerChannel({
+            channelId: inputChannel.channelId,
+            accessHash: inputChannel.accessHash,
+        });
+        const seen = tracker.lastMessageId ?? 0;
+        const oldestDiffId = diffMessages.length ? Math.min(...diffMessages.map((message) => message.id)) : 0;
+        const known = new Set(diffMessages.map((message) => message.id));
+        const maxPages = seen === 0 ? 1 : TOO_LONG_HISTORY_MAX_PAGES;
+        let offsetId = 0;
+        let recovered = 0;
+
+        for (let page = 0; page < maxPages; page++) {
+            const result = await this.invoke(
+                channelId,
+                () =>
+                    new Api.messages.GetHistory({
+                        peer,
+                        offsetId,
+                        offsetDate: 0,
+                        addOffset: 0,
+                        limit: TOO_LONG_HISTORY_LIMIT,
+                        maxId: oldestDiffId,
+                        minId: seen,
+                        hash: returnBigInt(0),
+                    }),
+                false
+            );
+            if (
+                !(result instanceof Api.messages.Messages) &&
+                !(result instanceof Api.messages.MessagesSlice) &&
+                !(result instanceof Api.messages.ChannelMessages)
+            )
+                break;
+            this.client._entityCache.add(result);
+            await this.host.saveEntities(result);
+            const batch = result.messages
+                .filter(isMessage)
+                .filter((message) => message.id > seen && !known.has(message.id))
+                .sort((a, b) => a.id - b.id);
+            for (const message of batch) {
+                this.deliver(tracker, new Api.UpdateNewChannelMessage({ message, pts: 0, ptsCount: 0 }), { others: null, entities, missed: true });
+                known.add(message.id);
+                recovered += 1;
+            }
+            if (result.messages.length < TOO_LONG_HISTORY_LIMIT) break;
+            const nextOffset = Math.min(...result.messages.map((message) => message.id));
+            if (!Number.isFinite(nextOffset) || nextOffset <= seen) break;
+            offsetId = nextOffset;
+        }
+        if (recovered > 0) {
+            this.client._log.debug(`Channel ${channelId} recovered ${recovered} missed messages after a long difference`);
+        }
     }
 
     private scheduleRetry(channelId: string, tracker: ChannelTracker) {
@@ -645,6 +724,7 @@ export class ChannelUpdates {
         this.watched.delete(channelId);
         this.scheduler.cancel(channelId);
         this.stored.delete(channelId);
+        this.storedLastMessageIds.delete(channelId);
         const tracker = this.trackers.get(channelId);
         if (!tracker) return;
         clearTimeout(tracker.gapTimer);
