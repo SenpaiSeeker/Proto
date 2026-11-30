@@ -79,6 +79,7 @@ var FileStore = class {
 	clear() {
 		this.keys.length = 0;
 		this.pendingAdded.length = 0;
+		this.keysScanned = false;
 		this.pending.clear();
 		let names = [];
 		try {
@@ -118,7 +119,12 @@ var FileStore = class {
 	* opening hundreds of sessions at boot stays cheap.
 	*/
 	ensureKeys() {
-		if (this.keysScanned) return;
+		if (this.keysScanned) {
+			for (const key of this.pendingAdded)
+				if (!this.keys.includes(key)) this.keys.push(key);
+			this.pendingAdded.length = 0;
+			return;
+		}
 		this.keysScanned = true;
 		let names = [];
 		try {

@@ -55,7 +55,7 @@ var GZIPPacked = class GZIPPacked {
 	}
 	static read(reader) {
 		if (reader.readInt(false) !== GZIPPacked.CONSTRUCTOR_ID) throw new Error("gzip_packed expected");
-		return reader.tgReadBytes();
+		return new GZIPPacked(reader.tgReadBytes(), true);
 	}
 	static fromReader(reader) {
 		return new GZIPPacked(reader.tgReadBytes(), true);

@@ -44,7 +44,8 @@ var MessageRead = class extends require_events_common.EventBuilder {
 		if (this._inbox !== void 0) {
 			if (this._inbox !== event.inbox) return;
 		}
-		if (this.chats !== void 0 && event.chatId) {
+		if (this.chats !== void 0) {
+			if (event.chatId === void 0) return;
 			const chatIdStr = event.chatId.toString();
 			if (this.chats.includes(chatIdStr) === this.blacklistChats) return;
 		}

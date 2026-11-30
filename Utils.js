@@ -701,10 +701,15 @@ function resolveId(markedId) {
 * @private
 */
 function getMessageId(message) {
-	if (!message) return;
-	else if (typeof message === "number") return message;
-	else if (message.SUBCLASS_OF_ID === require_Helpers.unionId("Message") || "id" in message) return message.id;
-	else throw new Error(`Invalid message type: ${message.constructor.name}`);
+	if (message == null) return;
+	if (typeof message === "number") return message;
+	if (typeof message !== "object") {
+		const numeric = Number(message);
+		if (Number.isFinite(numeric)) return numeric;
+		throw new Error(`Invalid message type: ${typeof message}`);
+	}
+	if (message.SUBCLASS_OF_ID === require_Helpers.unionId("Message") || "id" in message) return message.id;
+	throw new Error(`Invalid message type: ${message.constructor?.name ?? "object"}`);
 }
 /**
 * Parses the given phone, or returns `undefined` if it's invalid.

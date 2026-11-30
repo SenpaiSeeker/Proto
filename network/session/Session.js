@@ -105,6 +105,12 @@ var Session = class {
 			await this.run.ready.promise;
 			return true;
 		}
+		if (force) {
+			const oldLink = this.link;
+			this.link = void 0;
+			oldLink?.close("restart");
+			await oldLink?.closed;
+		}
 		this.endRun();
 		this.connection = connection;
 		const run = {
@@ -155,6 +161,7 @@ var Session = class {
 	async supervise(run, connection) {
 		const signal = run.abort.signal;
 		let established = false;
+		let reconnectFailures = 0;
 		this.setStatus("connecting");
 		while (!signal.aborted) {
 			this.throttle.setOnline(this.wantsOnline(Date.now()));
@@ -200,8 +207,8 @@ var Session = class {
 			const next = await this.afterClose(closed, connection);
 			if (!next || signal.aborted) return;
 			if (!(this.opts.autoReconnect ?? true)) return this.stop(/* @__PURE__ */ new Error(`Connection to dc ${this.dcId} was lost`), "disconnected", false);
-			this.failures++;
-			if (this.failures > (this.opts.reconnectRetries ?? Infinity)) return this.stop(/* @__PURE__ */ new Error("Maximum reconnection retries reached. Aborting!"), "disconnected", true);
+			reconnectFailures++;
+			if (reconnectFailures > (this.opts.reconnectRetries ?? Infinity)) return this.stop(/* @__PURE__ */ new Error("Maximum reconnection retries reached. Aborting!"), "disconnected", true);
 			this.setStatus("reconnecting");
 			connection = next.rotate && this.opts.nextConnection ? this.opts.nextConnection() : connection.clone();
 			this.connection = connection;

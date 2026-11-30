@@ -487,8 +487,9 @@ var ChannelUpdates = class {
 		const messages = diff.messages.filter(require_client_updates_updateKinds.isMessage).sort((a, b) => a.id - b.id);
 		const recent = seen === void 0 ? messages : messages.filter((message) => message.id > seen);
 		const entities = require_client_updates_updateKinds.collectEntities(diff.users, diff.chats);
-		const recovered = await this.recoverTooLongMessages(channelId, tracker, inputChannel, messages, entities);
-		for (const message of recent) this.deliver(tracker, new require_tl_generated_api.Api.UpdateNewChannelMessage({
+		const recoveredMessages = await this.recoverTooLongMessages(channelId, tracker, inputChannel, messages, entities);
+		const all = [...recent, ...recoveredMessages].sort((a, b) => a.id - b.id);
+		for (const message of all) this.deliver(tracker, new require_tl_generated_api.Api.UpdateNewChannelMessage({
 			message,
 			pts: 0,
 			ptsCount: 0
@@ -498,10 +499,11 @@ var ChannelUpdates = class {
 			missed: true
 		});
 		tracker.pts.init(next, true);
-		this.client._log.debug(`Channel ${channelId} difference is too long; delivered ${recent.length + recovered} messages and skipped to pts ${next}`);
+		this.client._log.debug(`Channel ${channelId} difference is too long; delivered ${all.length} messages and skipped to pts ${next}`);
 	}
 	async recoverTooLongMessages(channelId, tracker, inputChannel, diffMessages, entities) {
-		if (!(inputChannel instanceof require_tl_generated_api.Api.InputChannel)) return 0;
+		const recoveredMessages = [];
+		if (!(inputChannel instanceof require_tl_generated_api.Api.InputChannel)) return recoveredMessages;
 		const peer = new require_tl_generated_api.Api.InputPeerChannel({
 			channelId: inputChannel.channelId,
 			accessHash: inputChannel.accessHash
@@ -511,7 +513,6 @@ var ChannelUpdates = class {
 		const known = new Set(diffMessages.map((message) => message.id));
 		const maxPages = seen === 0 ? 1 : TOO_LONG_HISTORY_MAX_PAGES;
 		let offsetId = 0;
-		let recovered = 0;
 		for (let page = 0; page < maxPages; page++) {
 			const result = await this.invoke(channelId, () => new require_tl_generated_api.Api.messages.GetHistory({
 				peer,
@@ -526,27 +527,19 @@ var ChannelUpdates = class {
 			if (!(result instanceof require_tl_generated_api.Api.messages.Messages) && !(result instanceof require_tl_generated_api.Api.messages.MessagesSlice) && !(result instanceof require_tl_generated_api.Api.messages.ChannelMessages)) break;
 			this.client._entityCache.add(result);
 			await this.host.saveEntities(result);
+			for (const [id, entity] of require_client_updates_updateKinds.collectEntities(result.users, result.chats)) entities.set(id, entity);
 			const batch = result.messages.filter(require_client_updates_updateKinds.isMessage).filter((message) => message.id > seen && !known.has(message.id)).sort((a, b) => a.id - b.id);
 			for (const message of batch) {
-				this.deliver(tracker, new require_tl_generated_api.Api.UpdateNewChannelMessage({
-					message,
-					pts: 0,
-					ptsCount: 0
-				}), {
-					others: null,
-					entities,
-					missed: true
-				});
 				known.add(message.id);
-				recovered += 1;
+				recoveredMessages.push(message);
 			}
 			if (result.messages.length < TOO_LONG_HISTORY_LIMIT) break;
 			const nextOffset = Math.min(...result.messages.map((message) => message.id));
 			if (!Number.isFinite(nextOffset) || nextOffset <= seen) break;
 			offsetId = nextOffset;
 		}
-		if (recovered > 0) this.client._log.debug(`Channel ${channelId} recovered ${recovered} missed messages after a long difference`);
-		return recovered;
+		if (recoveredMessages.length > 0) this.client._log.debug(`Channel ${channelId} recovered ${recoveredMessages.length} missed messages after a long difference`);
+		return recoveredMessages;
 	}
 	scheduleRetry(channelId, tracker) {
 		tracker.retryDelayS = require_client_updates_updateKinds.nextRetryDelaySeconds(tracker.retryDelayS);

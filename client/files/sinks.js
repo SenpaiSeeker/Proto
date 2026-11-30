@@ -14,6 +14,7 @@ async function writeWithBackpressure(writer, data) {
 		const cleanup = () => {
 			stream.removeListener("drain", onDrain);
 			stream.removeListener("error", onError);
+			stream.removeListener("close", onClose);
 		};
 		const onDrain = () => {
 			cleanup();
@@ -23,8 +24,13 @@ async function writeWithBackpressure(writer, data) {
 			cleanup();
 			reject(error);
 		};
+		const onClose = () => {
+			cleanup();
+			reject(new Error("Write stream closed before draining"));
+		};
 		stream.once("drain", onDrain);
 		stream.once("error", onError);
+		stream.once("close", onClose);
 	});
 }
 var FileTarget = class FileTarget {

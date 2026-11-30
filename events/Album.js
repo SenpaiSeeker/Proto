@@ -44,6 +44,9 @@ var Album = class extends require_events_common.EventBuilder {
 			clearTimeout(oldTimeout[0]);
 			oldValues.push(...oldTimeout[1]);
 		}
+		const dispatchBuilt = typeof dispatch === "function" ? dispatch : async (event) => {
+			await this.client.updates?._dispatch?.(event);
+		};
 		albums.set(groupedId.toString(), [setTimeout(() => {
 			const values = albums.get(groupedId.toString());
 			albums.delete(groupedId.toString());
@@ -55,8 +58,10 @@ var Album = class extends require_events_common.EventBuilder {
 			const event = new AlbumEvent(messages, values[1]);
 			event._setClient(this.client);
 			event._entities = messages[0]._entities;
-			dispatch(event);
-		}, _ALBUM_DELAY), [...oldValues, update]]);
+			Promise.resolve(values[2]?.(event) ?? dispatchBuilt(event)).catch((error) => {
+				this.client._log.error(`Album handler failed: ${error}`);
+			});
+		}, _ALBUM_DELAY), [...oldValues, update], dispatchBuilt]);
 	}
 };
 var AlbumEvent = class extends require_events_common.EventCommon {

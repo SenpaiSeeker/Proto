@@ -324,9 +324,20 @@ function _toRichMessage(value) {
 }
 /** @hidden */
 async function sendMessage(client, entity, { message, replyTo, attributes, parseMode, formattingEntities, linkPreview = true, file, thumb, forceDocument, clearDraft, buttons, silent, supportStreaming, schedule, noforwards, commentTo, topMsgId, sendAs, effect, invertMedia, background, updateStickersetsOrder, allowPaidFloodskip, allowPaidStars, scheduleRepeatPeriod, quickReplyShortcut, suggestedPost, richMessage, quoteText, quoteEntities, quoteOffset, replyToPeerId } = {}) {
-	if (file) return client.sendFile(entity, {
+	if (file) {
+		let caption = message ? typeof message == "string" ? message : message.message : "";
+		let captionEntities = formattingEntities;
+		if (richMessage !== void 0) {
+			const require_richMessage = require("../../richMessage.js");
+			const built = richMessage instanceof require_tl_custom_RichContent.RichContent ? richMessage.build() : richMessage;
+			const blocks = Array.isArray(built?.blocks) ? built.blocks : [];
+			const markdown = require_richMessage.Rich.toMarkdown(blocks);
+			[caption, captionEntities] = await require_client_methods_messageParse._parseMessageText(client, markdown, "md2");
+		}
+		return client.sendFile(entity, {
 		file,
-		caption: message ? typeof message == "string" ? message : message.message : "",
+		caption,
+		formattingEntities: captionEntities,
 		forceDocument,
 		clearDraft,
 		replyTo,
@@ -334,7 +345,6 @@ async function sendMessage(client, entity, { message, replyTo, attributes, parse
 		thumb,
 		supportsStreaming: supportStreaming,
 		parseMode,
-		formattingEntities,
 		silent,
 		scheduleDate: schedule,
 		buttons,
@@ -356,6 +366,7 @@ async function sendMessage(client, entity, { message, replyTo, attributes, parse
 		quoteOffset,
 		replyToPeerId
 	});
+	}
 	entity = await client.getInputEntity(entity);
 	if (commentTo != void 0) {
 		const discussionData = await getCommentData(client, entity, commentTo);
@@ -534,8 +545,8 @@ async function editMessage(client, entity, { message, text, parseMode, formattin
 	}
 	if (message instanceof require_tl_generated_api.Api.Message) {
 		id = require_Utils.getMessageId(message);
-		text = message.message;
-		entities = message.entities;
+		if (text === void 0) text = message.message;
+		if (entities === void 0) entities = message.entities;
 		if (buttons == void 0) markup = message.replyMarkup;
 		else markup = client.buildReplyMarkup(buttons);
 		if (message.media) inputMedia = require_Utils.getInputMedia(message.media, { forceDocument });

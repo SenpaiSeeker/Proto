@@ -37,6 +37,7 @@ var SaltPool = class {
 	}
 	clear() {
 		this.salts = [];
+		this.refilledAt = 0;
 	}
 };
 exports.SaltPool = SaltPool;

@@ -430,7 +430,20 @@ var ClientUpdates = class {
 		builder.client = this.client;
 		return async (update, next) => {
 			if (!builder.resolved) await builder.resolve(this.client);
-			let event = builder.build(update, void 0, this.client._selfInputPeer ? this.client._selfInputPeer.userId : void 0);
+			const dispatchBuilt = async (event) => {
+				event._client = this.client;
+				if ('_eventName' in event) {
+					event.originalUpdate ??= event.originalUpdates?.[0] ?? update;
+					event._entities ??= event.originalUpdate._entities ?? /* @__PURE__ */ new Map();
+					event._setClient(this.client);
+				}
+				this.attachContext(event, event.originalUpdate ?? event);
+				if (!await builder.filter(event)) return;
+				if (!await matchesChat(event.originalUpdate ?? event)) return;
+				if (options.func && !await options.func(event.originalUpdate ?? event)) return;
+				await run(event, async () => {});
+			};
+			let event = builder.build(update, dispatchBuilt, this.client._selfInputPeer ? this.client._selfInputPeer.userId : void 0);
 			if (!event) return next();
 			event._client = this.client;
 			if ("_eventName" in event) {

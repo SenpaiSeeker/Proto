@@ -86,8 +86,13 @@ var MessageRouter = class {
 				return;
 			}
 			if (error.errorMessage === "AUTH_KEY_PERM_EMPTY") {
-				this.host.requeue([state]);
-				this.host.tempKeyRejected();
+				if (this.host.opts.tempBinding) {
+					this.host.requeue([state]);
+					this.host.tempKeyRejected();
+				} else {
+					state.reject(error);
+					this.host.authLost(error);
+				}
 				return;
 			}
 			if (state.initWrapped && error.code !== 401) this.host.initAnswered();

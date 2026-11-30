@@ -51,7 +51,11 @@ var WebSocketSocket = class WebSocketSocket {
 		if (this.stream.closed || !this.socket) throw new require_network_transport_socket_ByteStream.SocketClosedError("WebSocket was closed");
 		const socket = this.socket;
 		socket.send(data);
-		while (!this.stream.closed && this.socket === socket && (socket.bufferedAmount ?? 0) > SEND_HIGH_WATER) await new Promise((resolve) => setTimeout(resolve, 2));
+		const deadline = Date.now() + 30_000;
+		while (!this.stream.closed && this.socket === socket && (socket.bufferedAmount ?? 0) > SEND_HIGH_WATER) {
+			if (Date.now() > deadline) throw new Error("WebSocket send buffer did not drain");
+			await new Promise((resolve) => setTimeout(resolve, 2));
+		}
 	}
 	async close() {
 		const socket = this.socket;

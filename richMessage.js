@@ -162,7 +162,12 @@ function renderRichText(text, mode = "text") {
 		if (mode === "html") return `<a href="tg://user?id=${text.userId}">${inner}</a>`;
 		return inner;
 	}
-	if (text instanceof require_tl_generated_api.Api.TextCustomEmoji) return _plain(text.alt, mode);
+	if (text instanceof require_tl_generated_api.Api.TextCustomEmoji) {
+		const id = text.documentId.toString();
+		const alt = _plain(text.alt, mode);
+		if (mode === "html") return `<tg-emoji emoji-id="${_escapeHtml(id)}">${alt}</tg-emoji>`;
+		return `![${alt}](tg://emoji?id=${id})`;
+	}
 	if (text instanceof require_tl_generated_api.Api.TextImage) return mode === "html" ? `<img data-document-id="${text.documentId}">` : "";
 	if (text instanceof require_tl_generated_api.Api.TextMath) return _tag(_plain(text.source, mode), mode, "code", "`");
 	if (text instanceof require_tl_generated_api.Api.TextDiff) return renderRichText(text.text, mode);

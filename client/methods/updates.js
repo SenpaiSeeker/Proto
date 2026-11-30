@@ -17,7 +17,13 @@ function addEventHandler(client, callback, event) {
 	client._eventBuilders.push([event, callback]);
 }
 function removeEventHandler(client, callback, event) {
-	client._eventBuilders = client._eventBuilders.filter((item) => item[0] !== event && item[1] !== callback);
+	if (event == null) {
+		client._eventBuilders = client._eventBuilders.filter((item) => item[1] !== callback);
+	} else if (callback == null) {
+		client._eventBuilders = client._eventBuilders.filter((item) => item[0] !== event);
+	} else {
+		client._eventBuilders = client._eventBuilders.filter((item) => item[0] !== event || item[1] !== callback);
+	}
 }
 function listEventHandlers(client) {
 	return client._eventBuilders;

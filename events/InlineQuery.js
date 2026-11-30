@@ -53,8 +53,8 @@ var InlineQuery = class extends require_events_common.EventBuilder {
 			if (!userIdStr) return void 0;
 			if (this._users.includes(userIdStr) === this._blacklistUsers) return;
 		}
-		if (this._pattern && event.text) {
-			const match = event.text.match(this._pattern);
+		if (this._pattern) {
+			const match = (event.text ?? "").match(this._pattern);
 			if (!match) return;
 			event._patternMatch = match;
 		}

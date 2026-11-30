@@ -78,7 +78,7 @@ const reCaptcha = async (e, ctx) => {
 	return true;
 };
 const connectionNotInited = async (e, ctx) => {
-	if (e.message !== "CONNECTION_NOT_INITED") return false;
+	if (e.errorMessage !== "CONNECTION_NOT_INITED" && e.message !== "CONNECTION_NOT_INITED") return false;
 	const targetSender = ctx.sender || ctx.client._sender;
 	if (targetSender) targetSender._needsInitConnection = true;
 	ctx.client._log.warn("CONNECTION_NOT_INITED, will re-wrap next request with initConnection");
