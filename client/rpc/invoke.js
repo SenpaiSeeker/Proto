@@ -17,7 +17,7 @@ const require_client_methods_uploads = require("../methods/uploads.js");
 // teleproto/client/rpc/invoke.ts
 const telegramInternalErrors = async (e, ctx) => {
 	if (!(e instanceof require_errors_RPCBaseErrors.ServerError || e.errorMessage === "RPC_CALL_FAIL" || e.errorMessage === "RPC_MCGET_FAIL")) return false;
-	ctx.client._log.warn(`Telegram is having internal issues ${e.constructor.name}`);
+	ctx.client._log.warn(`Telegram is having internal issues ${e.constructor.name} (Caused by ${ctx.request.className})`);
 	await ctx.control.sleep(2e3);
 	return true;
 };

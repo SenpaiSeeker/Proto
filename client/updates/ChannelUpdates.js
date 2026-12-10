@@ -15,6 +15,7 @@ const TOO_LONG_DIFFERENCE_LIMIT = 1e4;
 const PEER_DIALOGS_BATCH = 100;
 const PEER_DIALOGS_KEY = "peerDialogs";
 const JOINED_POLL_MS = 6e4;
+const MIN_DIFFERENCE_POLL_MS = 1e4;
 const PROBE_MAX_PAGES = 50;
 const TOO_LONG_HISTORY_LIMIT = 100;
 const TOO_LONG_HISTORY_MAX_PAGES = 10;
@@ -572,7 +573,7 @@ var ChannelUpdates = class {
 	schedulePoll(channelId, tracker, serverTimeoutS) {
 		if (!this.watched.has(channelId)) return;
 		clearTimeout(tracker.pollTimer);
-		const baseMs = serverTimeoutS && serverTimeoutS > 0 ? serverTimeoutS * 1e3 : this.client._channelPollInterval;
+		const baseMs = Math.max(serverTimeoutS && serverTimeoutS > 0 ? serverTimeoutS * 1e3 : this.client._channelPollInterval, MIN_DIFFERENCE_POLL_MS);
 		const delayMs = tracker.joined ? Math.max(baseMs, JOINED_POLL_MS) : baseMs;
 		tracker.nextPollAt = Date.now() + delayMs;
 		tracker.pollTimer = setTimeout(() => {
