@@ -370,6 +370,7 @@ var ChannelUpdates = class {
 		tracker.pollTimer = tracker.retryTimer = tracker.nextPollAt = void 0;
 		let failed = false;
 		let reset = false;
+		let inputChannel;
 		let serverTimeoutS;
 		try {
 			const resolved = await this.resolve(channelId, tracker);
@@ -392,22 +393,22 @@ var ChannelUpdates = class {
 				failed = true;
 			} else {
 				tracker.resolveFailures = 0;
-				const inputChannel = resolved.input;
+				inputChannel = resolved.input;
 				tracker.inputChannel = inputChannel;
 				for (;;) {
 					const requestPts = tracker.pts.current();
 					const limit = requestPts > 0 ? this.client._bot ? DIFFERENCE_LIMIT_BOT : DIFFERENCE_LIMIT_USER : 1;
-					const request = (requestLimit) => new require_tl_generated_api.Api.updates.GetChannelDifference({
+					const request = (requestLimit, forced = false) => new require_tl_generated_api.Api.updates.GetChannelDifference({
 						channel: inputChannel,
 						filter: new require_tl_generated_api.Api.ChannelMessagesFilterEmpty(),
 						pts: Math.max(requestPts, 1),
 						limit: requestLimit,
-						force: true
+						force: forced
 					});
 					let diff = await this.invoke(channelId, () => request(limit));
 					if (!current()) return;
 					if (diff instanceof require_tl_generated_api.Api.updates.ChannelDifferenceTooLong && limit < TOO_LONG_DIFFERENCE_LIMIT) {
-						diff = await this.invoke(channelId, () => request(TOO_LONG_DIFFERENCE_LIMIT));
+						diff = await this.invoke(channelId, () => request(TOO_LONG_DIFFERENCE_LIMIT, true));
 						if (!current()) return;
 					}
 					serverTimeoutS = diff.timeout;
@@ -418,6 +419,7 @@ var ChannelUpdates = class {
 				}
 				tracker.catchingUp = false;
 				tracker.retryDelayS = 0;
+				tracker.outdatedPtsRecoveries = 0;
 			}
 		} catch (error) {
 			if (!current() || error instanceof require_client_updates_ChannelScheduler.ChannelPollCancelledError) return;
@@ -429,6 +431,7 @@ var ChannelUpdates = class {
 				return;
 			}
 			if (message === "PERSISTENT_TIMESTAMP_INVALID") reset = true;
+			if (message === "PERSISTENT_TIMESTAMP_OUTDATED") await this.recoverOutdatedPts(channelId, tracker, inputChannel, current);
 			failed = true;
 			this.client._log.warn(`updates.getChannelDifference for ${channelId} failed: ${error}`);
 		} finally {
@@ -439,6 +442,22 @@ var ChannelUpdates = class {
 		if (!current()) return;
 		if (failed) this.scheduleRetry(channelId, tracker);
 		else this.schedulePoll(channelId, tracker, serverTimeoutS);
+	}
+	async recoverOutdatedPts(channelId, tracker, inputChannel, current) {
+		if (!inputChannel) return;
+		const attempt = (tracker.outdatedPtsRecoveries ?? 0) + 1;
+		tracker.outdatedPtsRecoveries = attempt;
+		if (attempt > 3) return;
+		try {
+			const pts = await this.probePts(channelId, inputChannel);
+			if (!current()) return;
+			tracker.pts.init(pts, true);
+			this.host.saveState();
+			tracker.outdatedPtsRecoveries = 0;
+			this.client._log.info(`Channel ${channelId}: pts diperbarui ke ${pts} setelah PERSISTENT_TIMESTAMP_OUTDATED (percobaan ${attempt})`);
+		} catch (error) {
+			if (current()) this.client._log.warn(`Channel ${channelId}: gagal memulihkan pts setelah PERSISTENT_TIMESTAMP_OUTDATED: ${error}`);
+		}
 	}
 	async resetPts(channelId, tracker, current) {
 		this.stored.delete(channelId);

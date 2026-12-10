@@ -15,27 +15,9 @@ require("../../network/index.js");
 const require_client_rpc_RpcCallControl = require("./RpcCallControl.js");
 const require_client_methods_uploads = require("../methods/uploads.js");
 // teleproto/client/rpc/invoke.ts
-const RETRIED_SILENTLY = new Set([
-	"PersistentTimestampOutdatedError"
-]);
-const MUTED_REPORT_EVERY = 50;
-const mutedInternalErrors = {
-	total: 0,
-	sinceReport: 0
-};
 const telegramInternalErrors = async (e, ctx) => {
 	if (!(e instanceof require_errors_RPCBaseErrors.ServerError || e.errorMessage === "RPC_CALL_FAIL" || e.errorMessage === "RPC_MCGET_FAIL")) return false;
-	if (RETRIED_SILENTLY.has(e.constructor.name)) {
-		mutedInternalErrors.total += 1;
-		mutedInternalErrors.sinceReport += 1;
-		ctx.client._log.debug(`Telegram is having internal issues ${e.constructor.name}`);
-		if (mutedInternalErrors.sinceReport >= MUTED_REPORT_EVERY) {
-			mutedInternalErrors.sinceReport = 0;
-			ctx.client._log.info(`Teleproto: ${MUTED_REPORT_EVERY} internal replication errors sudah di-retry otomatis (total sejak start: ${mutedInternalErrors.total}).`);
-		}
-	} else {
-		ctx.client._log.warn(`Telegram is having internal issues ${e.constructor.name}`);
-	}
+	ctx.client._log.warn(`Telegram is having internal issues ${e.constructor.name}`);
 	await ctx.control.sleep(2e3);
 	return true;
 };
