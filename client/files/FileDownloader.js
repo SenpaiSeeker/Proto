@@ -124,6 +124,7 @@ var FileDownloader = class {
 		return this.downloadCdn(part, cdn);
 	}
 	async downloadCdn(part, cdn) {
+		let reuploads = 0;
 		for (;;) {
 			const result = await this.transfers.run("cdn", cdn.dcId, () => new require_tl_generated_api.Api.upload.GetCdnFile({
 				fileToken: cdn.fileToken,
@@ -135,6 +136,7 @@ var FileDownloader = class {
 				await cdn.verify(part.offset, bytes);
 				return bytes;
 			}
+			if (++reuploads > 3) throw new Error("CDN reupload melebihi batas percobaan");
 			const hashes = await this.transfers.run(this.opts.kind, this.dcId, () => new require_tl_generated_api.Api.upload.ReuploadCdnFile({
 				fileToken: cdn.fileToken,
 				requestToken: result.requestToken

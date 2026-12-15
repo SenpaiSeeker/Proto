@@ -58,7 +58,7 @@ var Album = class extends require_events_common.EventBuilder {
 			const event = new AlbumEvent(messages, values[1]);
 			event._setClient(this.client);
 			event._entities = messages[0]._entities;
-			Promise.resolve(values[2]?.(event) ?? dispatchBuilt(event)).catch((error) => {
+			Promise.resolve().then(() => typeof values[2] === "function" ? values[2](event) : dispatchBuilt(event)).catch((error) => {
 				this.client._log.error(`Album handler failed: ${error}`);
 			});
 		}, _ALBUM_DELAY), [...oldValues, update], dispatchBuilt]);

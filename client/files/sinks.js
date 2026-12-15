@@ -117,10 +117,18 @@ var WriterTarget = class {
 			return typeof writer.path === "string" ? require_platform_fs_index.resolve(writer.path) : require_platform_buffer_index.Buffer.from(writer.path);
 		}
 		if (writer instanceof require_tl_binary_Writer.Writer) return writer.getValue();
+		if (typeof writer.end === "function") {
+			await new Promise((resolve, reject) => {
+				writer.once("error", reject);
+				writer.end(() => resolve());
+			});
+			return;
+		}
 		if (typeof writer.close === "function") await writer.close();
 	}
 	async abort() {
 		if (require_platform_fs_index.isFileStream(this.writer)) this.writer.destroy();
+		else if (typeof this.writer.destroy === "function") this.writer.destroy();
 	}
 };
 async function openTarget(outputFile, size) {

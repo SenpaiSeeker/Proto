@@ -54,6 +54,7 @@ var PtsWaiter = class {
 			...payload
 		});
 		this.queue.sort((a, b) => a.pts - b.pts || b.count - a.count || a.tieBreaker - b.tieBreaker);
+		while (this.queue.length > 1000) this.queue.shift();
 		if (!this.requestingFlag) {
 			if (this.good + count > pts) this.host.onWaitForSkipped(1);
 			else this.armGap();

@@ -170,6 +170,8 @@ var FileTransfers = class {
 						this.speedLimitLogged = true;
 						this.client._log.info(`Telegram limits ${kind} speed for accounts without Premium, waiting ${flood}s between parts`);
 					}
+					if (waited + flood * 1e3 > budget) throw error;
+					waited += flood * 1e3;
 					try {
 						await require_platform_timers_index.sleep(flood * 1e3, { signal });
 					} catch {

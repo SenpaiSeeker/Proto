@@ -235,11 +235,11 @@ var ChannelUpdates = class {
 		this.trackers.set(channelId, created);
 		return created;
 	}
-	invoke(channelId, create, poll = true) {
+	invoke(channelId, create, poll = true, attempts = 0) {
 		const generation = this.host.generation;
 		return this.schedule(channelId, create, poll, generation).catch((error) => {
-			if (!FLOOD_WAIT.test(error?.errorMessage ?? "") || !this.host.isCurrent(generation)) throw error;
-			return this.invoke(channelId, create, poll);
+			if (!FLOOD_WAIT.test(error?.errorMessage ?? "") || !this.host.isCurrent(generation) || attempts >= 3) throw error;
+			return this.invoke(channelId, create, poll, attempts + 1);
 		});
 	}
 	schedule(channelId, create, poll, generation) {
@@ -420,7 +420,6 @@ var ChannelUpdates = class {
 				}
 				tracker.catchingUp = false;
 				tracker.retryDelayS = 0;
-				tracker.outdatedPtsRecoveries = 0;
 			}
 		} catch (error) {
 			if (!current() || error instanceof require_client_updates_ChannelScheduler.ChannelPollCancelledError) return;
@@ -432,7 +431,6 @@ var ChannelUpdates = class {
 				return;
 			}
 			if (message === "PERSISTENT_TIMESTAMP_INVALID") reset = true;
-			if (message === "PERSISTENT_TIMESTAMP_OUTDATED") await this.recoverOutdatedPts(channelId, tracker, inputChannel, current);
 			failed = true;
 			this.client._log.warn(`updates.getChannelDifference for ${channelId} failed: ${error}`);
 		} finally {
@@ -443,22 +441,6 @@ var ChannelUpdates = class {
 		if (!current()) return;
 		if (failed) this.scheduleRetry(channelId, tracker);
 		else this.schedulePoll(channelId, tracker, serverTimeoutS);
-	}
-	async recoverOutdatedPts(channelId, tracker, inputChannel, current) {
-		if (!inputChannel) return;
-		const attempt = (tracker.outdatedPtsRecoveries ?? 0) + 1;
-		tracker.outdatedPtsRecoveries = attempt;
-		if (attempt > 3) return;
-		try {
-			const pts = await this.probePts(channelId, inputChannel);
-			if (!current()) return;
-			tracker.pts.init(pts, true);
-			this.host.saveState();
-			tracker.outdatedPtsRecoveries = 0;
-			this.client._log.info(`Channel ${channelId}: pts diperbarui ke ${pts} setelah PERSISTENT_TIMESTAMP_OUTDATED (percobaan ${attempt})`);
-		} catch (error) {
-			if (current()) this.client._log.warn(`Channel ${channelId}: gagal memulihkan pts setelah PERSISTENT_TIMESTAMP_OUTDATED: ${error}`);
-		}
 	}
 	async resetPts(channelId, tracker, current) {
 		this.stored.delete(channelId);

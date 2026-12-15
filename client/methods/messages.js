@@ -330,9 +330,19 @@ async function sendMessage(client, entity, { message, replyTo, attributes, parse
 		if (richMessage !== void 0) {
 			const require_richMessage = require("../../richMessage.js");
 			const built = richMessage instanceof require_tl_custom_RichContent.RichContent ? richMessage.build() : richMessage;
-			const blocks = Array.isArray(built?.blocks) ? built.blocks : [];
-			const markdown = require_richMessage.Rich.toMarkdown(blocks);
-			[caption, captionEntities] = await require_client_methods_messageParse._parseMessageText(client, markdown, "md2");
+			let captionSource;
+			let captionMode;
+			if (Array.isArray(built?.blocks)) {
+				captionSource = require_richMessage.toMarkdown(built.blocks);
+				captionMode = "md2";
+			} else if (typeof built?.markdown === "string") {
+				captionSource = built.markdown;
+				captionMode = "md2";
+			} else if (typeof built?.html === "string") {
+				captionSource = built.html;
+				captionMode = "html";
+			} else throw new Error("richMessage tidak didukung untuk caption berkas; gunakan blok RichContent, Rich.markdown(), atau Rich.html().");
+			[caption, captionEntities] = await require_client_methods_messageParse._parseMessageText(client, captionSource, captionMode);
 		}
 		return client.sendFile(entity, {
 		file,
@@ -545,8 +555,11 @@ async function editMessage(client, entity, { message, text, parseMode, formattin
 	}
 	if (message instanceof require_tl_generated_api.Api.Message) {
 		id = require_Utils.getMessageId(message);
-		if (text === void 0) text = message.message;
-		if (entities === void 0) entities = message.entities;
+		if (formattingEntities !== void 0) entities = formattingEntities;
+		else if (text === void 0) {
+			text = message.message;
+			entities = message.entities;
+		} else [text, entities] = await require_client_methods_messageParse._parseMessageText(client, text, parseMode);
 		if (buttons == void 0) markup = message.replyMarkup;
 		else markup = client.buildReplyMarkup(buttons);
 		if (message.media) inputMedia = require_Utils.getInputMedia(message.media, { forceDocument });

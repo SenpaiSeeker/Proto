@@ -71,10 +71,10 @@ async function uploadFile(client, fileParams) {
 	const { file, onProgress, workers } = fileParams;
 	const { name, size } = file;
 	const fileId = require_Helpers.generateRandomLong(true);
-	let partSize = require_client_files_PartsManager.choosePartSize(size, client._files.maxPartSize);
+	let partSize = require_client_files_PartsManager.choosePartSize(size, Math.min(client._files.maxPartSize, 524288));
 	const maxParts = await client._files.maxUploadParts();
 	if (Math.ceil(size / 524288) > maxParts) throw new Error(`${name} is ${size} bytes, larger than the ${maxParts * require_client_files_PartsManager.MAX_PART_SIZE} bytes this account can upload`);
-	if (Math.ceil(size / partSize) > maxParts) partSize = require_client_files_PartsManager.MAX_PART_SIZE;
+	if (Math.ceil(size / partSize) > maxParts) partSize = 524288;
 	const maxBufferSize = fileParams.maxBufferSize || 20971519;
 	const source = await openUploadSource(file, size, maxBufferSize);
 	const abort = new AbortController();

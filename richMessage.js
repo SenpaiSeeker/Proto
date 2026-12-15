@@ -166,7 +166,8 @@ function renderRichText(text, mode = "text") {
 		const id = text.documentId.toString();
 		const alt = _plain(text.alt, mode);
 		if (mode === "html") return `<tg-emoji emoji-id="${_escapeHtml(id)}">${alt}</tg-emoji>`;
-		return `![${alt}](tg://emoji?id=${id})`;
+		if (mode === "md") return `![${alt}](tg://emoji?id=${id})`;
+		return alt;
 	}
 	if (text instanceof require_tl_generated_api.Api.TextImage) return mode === "html" ? `<img data-document-id="${text.documentId}">` : "";
 	if (text instanceof require_tl_generated_api.Api.TextMath) return _tag(_plain(text.source, mode), mode, "code", "`");

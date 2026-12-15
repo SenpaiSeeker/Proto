@@ -87,7 +87,8 @@ var FileStore = class {
 		} catch {
 			names = [];
 		}
-		this.chain = this.chain.then(async () => {
+		for (const name of names) this.pending.set(decodeURIComponent(name), void 0);
+		this.chain = this.chain.catch(() => {}).then(async () => {
 			for (const name of names) try {
 				await (0, fs_promises.rm)((0, path.join)(this.directory, name), {
 					force: true,
@@ -102,6 +103,11 @@ var FileStore = class {
 		while (this.flushQueued || this.pending.size > 0) {
 			this.scheduleFlush();
 			await this.chain;
+			if (this.lastError) {
+				const error = this.lastError;
+				this.lastError = void 0;
+				throw error;
+			}
 		}
 		if (this.lastError) {
 			const error = this.lastError;
@@ -134,16 +140,18 @@ var FileStore = class {
 		}
 		for (const name of names) {
 			if (name.endsWith(".tmp")) continue;
-			this.keys.push(decodeURIComponent(name));
+			const decoded = decodeURIComponent(name);
+			if (this.pending.has(decoded) && this.pending.get(decoded) === void 0) continue;
+			this.keys.push(decoded);
 		}
-		for (const key of this.pendingAdded) if (!this.keys.includes(key)) this.keys.push(key);
+		for (const key of this.pendingAdded) if (!this.keys.includes(key) && !(this.pending.has(key) && this.pending.get(key) === void 0)) this.keys.push(key);
 		this.pendingAdded.length = 0;
 	}
 	scheduleFlush() {
 		if (this.flushQueued) return;
 		this.flushQueued = true;
-		this.chain = this.chain.then(async () => {
-			this.flushQueued = false;
+		this.chain = this.chain.catch(() => {}).then(async () => {
+			try {
 			if (this.pending.size === 0) return;
 			await (0, fs_promises.mkdir)(this.directory, { recursive: true });
 			while (this.pending.size > 0) {
@@ -158,6 +166,11 @@ var FileStore = class {
 						this.lastError = error;
 					}
 				}
+			}
+			} catch (error) {
+				this.lastError = error;
+			} finally {
+				this.flushQueued = false;
 			}
 		});
 	}

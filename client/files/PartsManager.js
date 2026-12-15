@@ -11,7 +11,7 @@ const UNKNOWN_SIZE_PART = 131072;
 function choosePartSize(size, maxPartSize = MAX_PART_SIZE) {
 	if (size === void 0 || size <= 0) return Math.min(UNKNOWN_SIZE_PART, maxPartSize);
 	let partSize = MIN_PART_SIZE;
-	while (Math.ceil(size / partSize) > 1024 && partSize < 1048576) partSize *= 2;
+	while (Math.ceil(size / partSize) > 1024 && partSize < maxPartSize) partSize *= 2;
 	return Math.min(partSize, Math.max(maxPartSize, MIN_PART_SIZE));
 }
 const EMPTY = 0;

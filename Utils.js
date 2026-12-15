@@ -703,9 +703,12 @@ function resolveId(markedId) {
 function getMessageId(message) {
 	if (message == null) return;
 	if (typeof message === "number") return message;
+	if (typeof message === "bigint") return Number(message);
+	if (typeof message === "string") {
+		if (/^-?\d+$/.test(message.trim())) return Number(message.trim());
+		throw new Error(`Invalid message type: ${typeof message}`);
+	}
 	if (typeof message !== "object") {
-		const numeric = Number(message);
-		if (Number.isFinite(numeric)) return numeric;
 		throw new Error(`Invalid message type: ${typeof message}`);
 	}
 	if (message.SUBCLASS_OF_ID === require_Helpers.unionId("Message") || "id" in message) return message.id;
