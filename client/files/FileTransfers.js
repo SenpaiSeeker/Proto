@@ -19,9 +19,9 @@ const DEFAULT_SMALL_QUEUE = 5;
 const DEFAULT_LARGE_QUEUE = 2;
 const DEFAULT_MAX_FILE_PARTS = 4e3;
 const DEFAULT_MAX_FILE_PARTS_PREMIUM = 8e3;
-const DOWNLOAD_RESOURCE_LIMIT = 2097152;
-const DOWNLOAD_RESOURCE_LIMIT_PREMIUM = 16777216;
-const UPLOAD_RESOURCE_LIMIT = 4194304;
+const DOWNLOAD_RESOURCE_LIMIT = 33554432;
+const DOWNLOAD_RESOURCE_LIMIT_PREMIUM = 67108864;
+const UPLOAD_RESOURCE_LIMIT = 33554432;
 const RETRY_BUDGET_MS = 6e4;
 const RETRY_BUDGET_BOT_MS = 8e3;
 const MAX_FLOOD_WAIT_S = 1209600;
@@ -54,7 +54,7 @@ var FileTransfers = class {
 		return this.opts.cdnSupported ?? true;
 	}
 	get maxPartSize() {
-		return Math.min(this.opts.partSize ?? 524288, require_client_files_PartsManager.MAX_PART_SIZE);
+		return Math.min(this.opts.partSize ?? 1048576, require_client_files_PartsManager.MAX_PART_SIZE);
 	}
 	get premium() {
 		return !!this.client._premium;
@@ -111,7 +111,7 @@ var FileTransfers = class {
 		const configured = (kind === "upload" ? this.opts.upload?.sessions : this.opts.download?.sessions) ?? this.opts.sessions;
 		if (configured && configured > 0) return Math.min(configured, 16);
 		if (kind === "upload") return this.premium || dcId !== 2 && dcId !== 4 ? 8 : 4;
-		return this.premium ? 8 : 2;
+		return this.premium ? 8 : 4;
 	}
 	manager(kind, dcId) {
 		const key = kind === "upload" ? "upload" : `${kind}:${dcId}`;

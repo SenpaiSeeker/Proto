@@ -15,8 +15,8 @@ const require_client_files_ResourceState = require("./ResourceState.js");
 let big_integer = require("big-integer");
 big_integer = require_runtime.__toESM(big_integer);
 // teleproto/client/files/FileDownloader.ts
-const STAGGER_START_MS = 50;
-const STAGGER_MIN_MS = 3;
+const STAGGER_START_MS = 20;
+const STAGGER_MIN_MS = 1;
 const STAGGER_FACTOR = .8;
 var FileDownloader = class {
 	constructor(transfers, opts) {

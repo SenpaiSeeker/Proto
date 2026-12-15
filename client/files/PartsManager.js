@@ -4,14 +4,14 @@ Object.defineProperties(exports, {
 });
 // teleproto/client/files/PartsManager.ts
 const MIN_PART_SIZE = 65536;
-const MAX_PART_SIZE = 524288;
+const MAX_PART_SIZE = 1048576;
 const MAX_PART_COUNT = 4e3;
 const MAX_PART_COUNT_PREMIUM = 8e3;
 const UNKNOWN_SIZE_PART = 131072;
 function choosePartSize(size, maxPartSize = MAX_PART_SIZE) {
 	if (size === void 0 || size <= 0) return Math.min(UNKNOWN_SIZE_PART, maxPartSize);
 	let partSize = MIN_PART_SIZE;
-	while (Math.ceil(size / partSize) > 4e3 && partSize < 524288) partSize *= 2;
+	while (Math.ceil(size / partSize) > 1024 && partSize < 1048576) partSize *= 2;
 	return Math.min(partSize, Math.max(maxPartSize, MIN_PART_SIZE));
 }
 const EMPTY = 0;
