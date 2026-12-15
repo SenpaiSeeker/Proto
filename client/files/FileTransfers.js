@@ -111,7 +111,7 @@ var FileTransfers = class {
 		const configured = (kind === "upload" ? this.opts.upload?.sessions : this.opts.download?.sessions) ?? this.opts.sessions;
 		if (configured && configured > 0) return Math.min(configured, 16);
 		if (kind === "upload") return this.premium || dcId !== 2 && dcId !== 4 ? 8 : 4;
-		return this.premium ? 8 : 4;
+		return 8;
 	}
 	manager(kind, dcId) {
 		const key = kind === "upload" ? "upload" : `${kind}:${dcId}`;
