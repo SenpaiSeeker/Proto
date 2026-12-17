@@ -39,6 +39,9 @@ function isRetryableServerError(error) {
 	if (error.errorMessage === "WORKER_BUSY_TOO_LONG_RETRY" || error.errorMessage === "FLOOD_SKIP_FAILED_WAIT") return true;
 	return typeof error.code === "number" && (error.code >= 500 || error.code < 0);
 }
+function isFetchTimeout(error) {
+	return /timeout while fetching data/i.test(error?.message ?? "");
+}
 function isLostSession(error) {
 	return error instanceof require_network_dc_SessionSlot.SlotRemovedError || error?.errorMessage === "AUTH_KEY_UNREGISTERED";
 }
@@ -152,6 +155,7 @@ var FileTransfers = class {
 			if (signal?.aborted) throw new require_errors_FileErrors.MediaAbortError();
 			const slot = this.slot(kind, dcId);
 			slot.enter();
+			const attemptStartedAt = Date.now();
 			try {
 				const session = await slot.ensureConnected();
 				return await this.send(session, slot, build(), signal);
@@ -162,6 +166,7 @@ var FileTransfers = class {
 					if (++lostSessions > MAX_LOST_SESSIONS) throw error;
 					continue;
 				}
+				const fetchTimeout = isFetchTimeout(error);
 				const flood = floodSeconds(error);
 				const premiumWait = /^FLOOD_PREMIUM_WAIT_/.test(error.errorMessage ?? "");
 				let delayS;
@@ -181,12 +186,16 @@ var FileTransfers = class {
 				} else if (flood !== void 0) {
 					delayS = flood;
 					backoffS = 1;
-				} else if (isRetryableServerError(error)) {
+				} else if (isRetryableServerError(error) || fetchTimeout) {
 					delayS = backoffS;
 					if (backoffS < 60) backoffS *= 2;
 				} else throw error;
-				if (waited + delayS * 1e3 > budget) throw error;
-				waited += delayS * 1e3;
+				const countedMs = fetchTimeout
+					? Date.now() - attemptStartedAt + delayS * 1e3
+					: delayS * 1e3;
+				const effectiveBudget = fetchTimeout ? budget * 3 : budget;
+				if (waited + countedMs > effectiveBudget) throw error;
+				waited += countedMs;
 				this.client._log.debug(`${kind} part on dc ${dcId} retries in ${delayS}s: ${error.message}`);
 				try {
 					await require_platform_timers_index.sleep(delayS * 1e3, { signal });
