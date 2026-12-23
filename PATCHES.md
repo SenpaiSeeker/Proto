@@ -267,3 +267,19 @@ from teleproto's network stack. It was `crypto.pbkdf2Sync` run once per SQLite
 connection (~57 s of synchronous CPU for 501 connections). That fix — a
 process-wide cipher cache and a shared, reference-counted DB connection —
 lives in the application repository, not here.
+
+## 10. Retry refused upload parts
+
+`teleproto/client/files/FileTransfers.ts`
+
+Telegram can answer `upload.SaveBigFilePart` / `upload.SaveFilePart` with
+`Bool(false)` instead of an RPC error. `FileUploader` treated that as a fatal
+`Telegram refused upload part N`, aborting an entire upload after hundreds of
+parts had already succeeded.
+
+`FileTransfers.run` now converts a non-`true` upload result into an internal
+`UPLOAD_PART_REFUSED` failure and retries the same part through the existing
+exponential backoff and 60-second retry budget. This gives up to six attempts
+over 31 seconds while still respecting upload concurrency, flood pauses, and
+abort cancellation. After the budget is exhausted the same part-numbered
+message is surfaced. Non-upload transfers are unchanged.

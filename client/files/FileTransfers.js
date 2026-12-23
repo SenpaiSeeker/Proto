@@ -47,6 +47,9 @@ function isRetryableServerError(error) {
 function isFetchTimeout(error) {
 	return /timeout while fetching data/i.test(error?.message ?? "");
 }
+function isUploadRefused(error) {
+	return error?.code === "UPLOAD_PART_REFUSED";
+}
 function isLostSession(error) {
 	return error instanceof require_network_dc_SessionSlot.SlotRemovedError || error?.errorMessage === "AUTH_KEY_UNREGISTERED";
 }
@@ -260,7 +263,13 @@ var FileTransfers = class {
 			const attemptStartedAt = Date.now();
 			try {
 				const session = await slot.ensureConnected();
-				result = await this.send(session, slot, build(), signal);
+				const request = build();
+				result = await this.send(session, slot, request, signal);
+				if (isUpload && result !== true) {
+					const error = new Error(`Telegram refused upload part ${request?.filePart ?? "?"}`);
+					error.code = "UPLOAD_PART_REFUSED";
+					throw error;
+				}
 				succeeded = true;
 			} catch (error) {
 				failure = error;
@@ -305,7 +314,7 @@ var FileTransfers = class {
 				}
 				continue;
 			}
-			if (!isRetryableServerError(error) && !fetchTimeout) throw error;
+			if (!isRetryableServerError(error) && !fetchTimeout && !isUploadRefused(error)) throw error;
 			const delayS = backoffS;
 			if (backoffS < 60) backoffS *= 2;
 			const countedMs = fetchTimeout ? Date.now() - attemptStartedAt + delayS * 1e3 : delayS * 1e3;
