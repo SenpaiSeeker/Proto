@@ -26,6 +26,11 @@ const RETRY_BUDGET_MS = 6e4;
 const RETRY_BUDGET_BOT_MS = 6e4;
 const MAX_FLOOD_WAIT_S = 1209600;
 const MAX_LOST_SESSIONS = 5;
+const UPLOAD_FLOOD_BUDGET_MS = 6e5;
+const UPLOAD_CONCURRENCY_PREMIUM = 8;
+const UPLOAD_CONCURRENCY_BOT = 4;
+const UPLOAD_CONCURRENCY_STANDARD = 1;
+const UPLOAD_RAMP_SUCCESSES = 32;
 function transferKindFor(size) {
 	return size !== void 0 && size > 0 && size < SMALL_FILE_SIZE ? "downloadSmall" : "download";
 }
@@ -52,6 +57,12 @@ var FileTransfers = class {
 		this.managers = /* @__PURE__ */ new Map();
 		this.operations = /* @__PURE__ */ new Map();
 		this.speedLimitLogged = false;
+		this.uploadConcurrency = void 0;
+		this.uploadActive = 0;
+		this.uploadWaiters = [];
+		this.uploadPausedUntil = 0;
+		this.uploadSuccesses = 0;
+		this.lastUploadFloodAt = -Infinity;
 	}
 	get cdnEnabled() {
 		return this.opts.cdnSupported ?? true;
@@ -146,68 +157,171 @@ var FileTransfers = class {
 		}
 		return best[Math.floor(Math.random() * best.length)];
 	}
+	uploadConcurrencyLimit() {
+		if (this.premium) return UPLOAD_CONCURRENCY_PREMIUM;
+		if (this.client._bot) return UPLOAD_CONCURRENCY_BOT;
+		return UPLOAD_CONCURRENCY_STANDARD;
+	}
+	ensureUploadConcurrency() {
+		const max = this.uploadConcurrencyLimit();
+		if (this.uploadConcurrency === void 0 || this.uploadConcurrency > max) this.uploadConcurrency = max;
+		return this.uploadConcurrency;
+	}
+	wakeUploadWaiters() {
+		if (!this.uploadWaiters.length) return;
+		const waiters = this.uploadWaiters;
+		this.uploadWaiters = [];
+		for (const wake of waiters) wake();
+	}
+	async acquireUpload(signal) {
+		this.ensureUploadConcurrency();
+		for (;;) {
+			if (signal?.aborted) throw new require_errors_FileErrors.MediaAbortError();
+			const pause = this.uploadPausedUntil - Date.now();
+			if (pause > 0) {
+				try {
+					await require_platform_timers_index.sleep(pause, { signal });
+				} catch {
+					throw new require_errors_FileErrors.MediaAbortError();
+				}
+				continue;
+			}
+			if (this.uploadActive < this.uploadConcurrency) {
+				this.uploadActive++;
+				return;
+			}
+			await new Promise((resolve, reject) => {
+				const onAbort = () => {
+					const index = this.uploadWaiters.indexOf(wake);
+					if (index >= 0) this.uploadWaiters.splice(index, 1);
+					reject(new require_errors_FileErrors.MediaAbortError());
+				};
+				const wake = () => {
+					signal?.removeEventListener("abort", onAbort);
+					resolve();
+				};
+				this.uploadWaiters.push(wake);
+				signal?.addEventListener("abort", onAbort, { once: true });
+			});
+		}
+	}
+	releaseUpload() {
+		if (this.uploadActive > 0) this.uploadActive--;
+		this.wakeUploadWaiters();
+	}
+	noteUploadSuccess() {
+		this.uploadSuccesses++;
+		if (this.uploadSuccesses < UPLOAD_RAMP_SUCCESSES) return;
+		this.uploadSuccesses = 0;
+		const limit = this.ensureUploadConcurrency();
+		const max = this.uploadConcurrencyLimit();
+		if (limit >= max) return;
+		this.uploadConcurrency = limit + 1;
+		this.wakeUploadWaiters();
+	}
+	onUploadFlood(seconds) {
+		const now = Date.now();
+		this.uploadPausedUntil = Math.max(this.uploadPausedUntil, now + seconds * 1e3);
+		const limit = this.ensureUploadConcurrency();
+		if (now - this.lastUploadFloodAt > 1e3) {
+			this.lastUploadFloodAt = now;
+			if (limit > 1) this.uploadConcurrency = Math.max(1, Math.floor(limit / 2));
+		}
+		this.uploadSuccesses = 0;
+		this.wakeUploadWaiters();
+	}
 	async run(kind, dcId, build, signal) {
+		const isUpload = kind === "upload";
 		const budget = this.client._bot ? RETRY_BUDGET_BOT_MS : RETRY_BUDGET_MS;
 		let waited = 0;
+		let floodWaited = 0;
 		let backoffS = 1;
 		let lostSessions = 0;
 		for (;;) {
 			if (signal?.aborted) throw new require_errors_FileErrors.MediaAbortError();
+			if (isUpload) {
+				await this.acquireUpload(signal);
+				const pause = this.uploadPausedUntil - Date.now();
+				if (pause > 0) {
+					this.releaseUpload();
+					try {
+						await require_platform_timers_index.sleep(pause, { signal });
+					} catch {
+						throw new require_errors_FileErrors.MediaAbortError();
+					}
+					continue;
+				}
+			}
+			let result;
+			let failure;
+			let succeeded = false;
 			const slot = this.slot(kind, dcId);
 			slot.enter();
 			const attemptStartedAt = Date.now();
 			try {
 				const session = await slot.ensureConnected();
-				return await this.send(session, slot, build(), signal);
+				result = await this.send(session, slot, build(), signal);
+				succeeded = true;
 			} catch (error) {
-				if (signal?.aborted || error instanceof require_errors_FileErrors.MediaAbortError) throw new require_errors_FileErrors.MediaAbortError();
-				if (error instanceof require_errors_RPCErrorList.FileMigrateError) throw error;
-				if (isLostSession(error)) {
-					if (++lostSessions > MAX_LOST_SESSIONS) throw error;
-					continue;
+				failure = error;
+			} finally {
+				slot.leave();
+				if (isUpload) this.releaseUpload();
+			}
+			if (succeeded) {
+				if (isUpload) this.noteUploadSuccess();
+				return result;
+			}
+			const error = failure;
+			if (signal?.aborted || error instanceof require_errors_FileErrors.MediaAbortError) throw new require_errors_FileErrors.MediaAbortError();
+			if (error instanceof require_errors_RPCErrorList.FileMigrateError) throw error;
+			if (isLostSession(error)) {
+				if (++lostSessions > MAX_LOST_SESSIONS) throw error;
+				continue;
+			}
+			const fetchTimeout = isFetchTimeout(error);
+			const flood = floodSeconds(error);
+			const premiumWait = /^FLOOD_PREMIUM_WAIT_/.test(error.errorMessage ?? "");
+			if (flood !== void 0) {
+				if (premiumWait && !this.speedLimitLogged) {
+					this.speedLimitLogged = true;
+					this.client._log.info(`Telegram limits ${kind} speed for accounts without Premium, waiting ${flood}s between parts`);
 				}
-				const fetchTimeout = isFetchTimeout(error);
-				const flood = floodSeconds(error);
-				const premiumWait = /^FLOOD_PREMIUM_WAIT_/.test(error.errorMessage ?? "");
-				let delayS;
-				if (premiumWait && flood !== void 0) {
-					if (!this.speedLimitLogged) {
-						this.speedLimitLogged = true;
-						this.client._log.info(`Telegram limits ${kind} speed for accounts without Premium, waiting ${flood}s between parts`);
-					}
-					if (waited + flood * 1e3 > budget) throw error;
-					waited += flood * 1e3;
-					try {
-						await require_platform_timers_index.sleep(flood * 1e3, { signal });
-					} catch {
-						throw new require_errors_FileErrors.MediaAbortError();
-					}
-					continue;
-				} else if (flood !== void 0) {
-					delayS = flood;
+				const delayMs = flood * 1e3;
+				if (isUpload) {
+					if (floodWaited + delayMs > UPLOAD_FLOOD_BUDGET_MS) throw error;
+					floodWaited += delayMs;
+					this.onUploadFlood(flood);
+				} else {
+					if (waited + delayMs > budget) throw error;
+					waited += delayMs;
 					backoffS = 1;
-				} else if (isRetryableServerError(error) || fetchTimeout) {
-					delayS = backoffS;
-					if (backoffS < 60) backoffS *= 2;
-				} else throw error;
-				const countedMs = fetchTimeout
-					? Date.now() - attemptStartedAt + delayS * 1e3
-					: delayS * 1e3;
-				const effectiveBudget = fetchTimeout ? budget * 3 : budget;
-				if (waited + countedMs > effectiveBudget) throw error;
-				waited += countedMs;
-				this.client._log.debug(`${kind} part on dc ${dcId} retries in ${delayS}s: ${error.message}`);
+				}
+				if (!premiumWait) this.client._log.debug(`${kind} part on dc ${dcId} retries in ${flood}s: ${error.message}`);
 				try {
-					await require_platform_timers_index.sleep(delayS * 1e3, { signal });
+					await require_platform_timers_index.sleep(delayMs, { signal });
 				} catch {
 					throw new require_errors_FileErrors.MediaAbortError();
 				}
-			} finally {
-				slot.leave();
+				continue;
+			}
+			if (!isRetryableServerError(error) && !fetchTimeout) throw error;
+			const delayS = backoffS;
+			if (backoffS < 60) backoffS *= 2;
+			const countedMs = fetchTimeout ? Date.now() - attemptStartedAt + delayS * 1e3 : delayS * 1e3;
+			const effectiveBudget = fetchTimeout ? budget * 3 : budget;
+			if (waited + countedMs > effectiveBudget) throw error;
+			waited += countedMs;
+			this.client._log.debug(`${kind} part on dc ${dcId} retries in ${delayS}s: ${error.message}`);
+			try {
+				await require_platform_timers_index.sleep(delayS * 1e3, { signal });
+			} catch {
+				throw new require_errors_FileErrors.MediaAbortError();
 			}
 		}
 	}
 	send(session, slot, request, signal) {
+		if (signal?.aborted) return Promise.reject(new require_errors_FileErrors.MediaAbortError());
 		const state = new require_network_mtproto_RequestState.RequestState(request);
 		session.addStateToQueue(state);
 		return new Promise((resolve, reject) => {
@@ -237,6 +351,11 @@ var FileTransfers = class {
 	reset() {
 		this.managers.clear();
 		this.operations.clear();
+		this.uploadPausedUntil = 0;
+		this.uploadSuccesses = 0;
+		this.uploadConcurrency = void 0;
+		this.lastUploadFloodAt = -Infinity;
+		this.wakeUploadWaiters();
 	}
 };
 exports.FileTransfers = FileTransfers;

@@ -18,6 +18,7 @@ var FileUploader = class {
 		this.done = new require_extensions_Deferred.default();
 		this.inflight = 0;
 		this.finished = false;
+		this.abort = new AbortController();
 		this.onAbort = () => this.fail(new require_errors_FileErrors.MediaAbortError());
 		this.isBig = opts.size > BIG_FILE_SIZE;
 		this.parts = new require_client_files_PartsManager.PartsManager({
@@ -67,7 +68,7 @@ var FileUploader = class {
 				fileId,
 				filePart: part.id,
 				bytes
-			}), this.opts.signal);
+			}), this.abort.signal);
 			if (this.finished) return;
 			if (ok !== true) throw new Error(`Telegram refused upload part ${part.id}`);
 			this.parts.onPartOk(part, bytes.length);
@@ -91,6 +92,7 @@ var FileUploader = class {
 	fail(error) {
 		if (this.finished) return;
 		this.finished = true;
+		if (!this.abort.signal.aborted) this.abort.abort();
 		this.release();
 		this.done.reject(error);
 	}

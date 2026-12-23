@@ -16,7 +16,6 @@ const require_client_methods_messageParse = require("./messageParse.js");
 require("../../errors/index.js");
 const require_client_files_FileUploader = require("../files/FileUploader.js");
 const require_client_files_uploadRegistry = require("../files/uploadRegistry.js");
-const require_client_files_PartsManager = require("../files/PartsManager.js");
 // teleproto/client/methods/uploads.ts
 var uploads_exports = /* @__PURE__ */ require_runtime.__exportAll({
 	CustomFile: () => CustomFile,
@@ -71,10 +70,11 @@ async function uploadFile(client, fileParams) {
 	const { file, onProgress, workers } = fileParams;
 	const { name, size } = file;
 	const fileId = require_Helpers.generateRandomLong(true);
-	let partSize = require_client_files_PartsManager.choosePartSize(size, Math.min(client._files.maxPartSize, 524288));
+	const maxUploadPartSize = 524288;
+	let partSize = Math.min(client._files.maxPartSize, maxUploadPartSize);
 	const maxParts = await client._files.maxUploadParts();
-	if (Math.ceil(size / 524288) > maxParts) throw new Error(`${name} is ${size} bytes, larger than the ${maxParts * require_client_files_PartsManager.MAX_PART_SIZE} bytes this account can upload`);
-	if (Math.ceil(size / partSize) > maxParts) partSize = 524288;
+	if (Math.ceil(size / maxUploadPartSize) > maxParts) throw new Error(`${name} is ${size} bytes, larger than the ${maxParts * maxUploadPartSize} bytes this account can upload`);
+	if (Math.ceil(size / partSize) > maxParts) partSize = maxUploadPartSize;
 	const maxBufferSize = fileParams.maxBufferSize || 20971519;
 	const source = await openUploadSource(file, size, maxBufferSize);
 	const abort = new AbortController();

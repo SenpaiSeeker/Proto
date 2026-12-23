@@ -196,6 +196,38 @@ channels rather than an error.
 `sim/channelTooLong.ts` covers the large-limit retry, history recovery with and
 without a baseline, and the session round-trip for the new field.
 
+## 9. Upload pacing and flood recovery
+
+`teleproto/client/files/FileTransfers.ts`,
+`teleproto/client/files/FileUploader.ts`, and
+`teleproto/client/methods/uploads.ts`
+
+Uploads moved small parts in parallel: `uploadFile` chose 64 KiB parts for
+files up to roughly 64 MiB, and the default 16 MiB upload resource window let
+up to 256 `upload.SaveBigFilePart` requests run at once. Telegram answers
+non-Premium accounts with `FLOOD_PREMIUM_WAIT_15` (and regular
+`FLOOD_WAIT_15`) under that burst. Each part had its own 60-second retry
+budget, and every part retried independently while the other parts kept
+firing, so parts exhausted the budget and aborted the whole upload.
+
+Uploads are now coordinated through `FileTransfers.run`:
+
+- `uploadFile` uses 512 KiB parts (still capped by the configured maximum),
+  reducing the number of part requests by up to eight times.
+- Upload RPCs pass through a shared concurrency gate. Non-Premium user
+  accounts run one part at a time, bots run up to four, and Premium accounts
+  run up to eight.
+- A flood wait pauses every upload slot until the requested delay passes.
+  Confirmed parts are not restarted. A single pause halves the concurrency
+  once, and 32 consecutive successful parts raise it by one until the cap.
+- Upload flood waits have a per-part 10-minute budget instead of the 60-second
+  general retry budget. Floods longer than that fail immediately without
+  stalling unrelated uploads. Abort signals still cancel both the RPC and a
+  pending flood sleep with `MediaAbortError`.
+- `FileUploader` aborts its own internal signal when any part fails, so queued
+  parts release their upload slots and do not keep running after the upload
+  promise has already rejected.
+
 ## Regression coverage
 
 `sim/staleChannel.ts` runs against the 1.233 update manager:
