@@ -14,6 +14,8 @@ export interface FileTransferOptions {
     inflightPerDc?: number;
     download?: TransferBalance;
     upload?: TransferBalance;
+    uploadPartTimeoutMs?: number;
+    uploadSlowPartMs?: number;
 }
 export declare function transferKindFor(size: number | undefined): TransferKind;
 export declare class FileTransfers {

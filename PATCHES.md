@@ -283,3 +283,36 @@ exponential backoff and 60-second retry budget. This gives up to six attempts
 over 31 seconds while still respecting upload concurrency, flood pauses, and
 abort cancellation. After the budget is exhausted the same part-numbered
 message is surfaced. Non-upload transfers are unchanged.
+
+
+## 11. Health-aware upload sessions and part timeout
+
+`teleproto/client/files/FileTransfers.ts` and `FileTransfers.d.ts`
+
+Non-Premium uploads run one part at a time, but `FileTransfers.slot` picked
+randomly among equal-load upload session slots. Each 512 KiB part could land
+on a different degraded TCP connection and stall for tens of seconds even
+when healthy upload slots were idle.
+
+Upload requests now choose slots by health:
+
+- The last slot that completed a part quickly stays preferred, keeping an
+  upload on one stable healthy TCP connection instead of hopping between
+  connections on every part.
+- A part that takes longer than 8 seconds still succeeds, but that slot is
+  cooled down and the next part moves to another healthy slot.
+- Failed parts cool the slot down with exponential backoff up to five minutes
+  and clear the preferred slot. Penalized slots are skipped while any healthy
+  slot is free; if all slots are cooling down, the one expiring soonest is
+  used. Slot load still takes priority, so concurrent Premium and bot uploads
+  stay spread across slots.
+- Each upload part RPC has a 30-second response timeout. On timeout the
+  pending request is cancelled with `RpcDropAnswer` (when it was already
+  assigned a message id) and retried on a healthy slot through the existing
+  exponential backoff, bounded by a two-minute stall budget per part. Abort
+  signals still cancel both the pending request and the timeout timer.
+  Non-upload transfers are unchanged.
+
+`FileTransferOptions` adds optional `uploadPartTimeoutMs` and
+`uploadSlowPartMs` overrides for tests; production defaults stay at 30 seconds
+and 8 seconds.

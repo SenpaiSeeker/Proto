@@ -31,8 +31,22 @@ const UPLOAD_CONCURRENCY_PREMIUM = 8;
 const UPLOAD_CONCURRENCY_BOT = 4;
 const UPLOAD_CONCURRENCY_STANDARD = 1;
 const UPLOAD_RAMP_SUCCESSES = 32;
+const UPLOAD_PART_TIMEOUT_MS = 3e4;
+const UPLOAD_SLOW_PART_MS = 8e3;
+const UPLOAD_SLOT_COOLDOWN_MS = 3e4;
+const UPLOAD_SLOT_COOLDOWN_MAX_MS = 3e5;
+const UPLOAD_STALL_BUDGET_MS = 12e4;
 function transferKindFor(size) {
 	return size !== void 0 && size > 0 && size < SMALL_FILE_SIZE ? "downloadSmall" : "download";
+}
+function uploadSlotCooldown(streak) {
+	return Math.min(UPLOAD_SLOT_COOLDOWN_MAX_MS, UPLOAD_SLOT_COOLDOWN_MS * 2 ** Math.min(Math.max(streak, 1) - 1, 4));
+}
+function compareSlotRank(left, right) {
+	for (let index = 0; index < left.length; index++) {
+		if (left[index] !== right[index]) return left[index] - right[index];
+	}
+	return 0;
 }
 function floodSeconds(error) {
 	const message = error.errorMessage ?? "";
@@ -50,6 +64,15 @@ function isFetchTimeout(error) {
 function isUploadRefused(error) {
 	return error?.code === "UPLOAD_PART_REFUSED";
 }
+function isUploadTimeout(error) {
+	return error?.code === "UPLOAD_PART_TIMEOUT";
+}
+function uploadTimeoutError(ms, request) {
+	const seconds = Math.max(1, Math.round(ms / 1e3));
+	const error = new Error(`Upload part ${request?.filePart ?? "?"} timed out after ${seconds}s`);
+	error.code = "UPLOAD_PART_TIMEOUT";
+	return error;
+}
 function isLostSession(error) {
 	return error instanceof require_network_dc_SessionSlot.SlotRemovedError || error?.errorMessage === "AUTH_KEY_UNREGISTERED";
 }
@@ -66,6 +89,10 @@ var FileTransfers = class {
 		this.uploadPausedUntil = 0;
 		this.uploadSuccesses = 0;
 		this.lastUploadFloodAt = -Infinity;
+		this.uploadSlotHealth = /* @__PURE__ */ new WeakMap();
+		this.preferredUploadSlot = void 0;
+		this.uploadPartTimeoutMs = opts.uploadPartTimeoutMs ?? UPLOAD_PART_TIMEOUT_MS;
+		this.uploadSlowPartMs = opts.uploadSlowPartMs ?? UPLOAD_SLOW_PART_MS;
 	}
 	get cdnEnabled() {
 		return this.opts.cdnSupported ?? true;
@@ -147,8 +174,9 @@ var FileTransfers = class {
 		return this.premium ? DOWNLOAD_RESOURCE_LIMIT_PREMIUM : DOWNLOAD_RESOURCE_LIMIT;
 	}
 	slot(kind, dcId) {
+		if (kind === "upload") return this.uploadSlot(dcId);
 		const count = this.sessionCount(kind, dcId);
-		const shift = kind === "upload" ? require_network_dc_dcId.uploadDcId : kind === "downloadSmall" ? require_network_dc_dcId.downloadSmallDcId : require_network_dc_dcId.downloadDcId;
+		const shift = kind === "downloadSmall" ? require_network_dc_dcId.downloadSmallDcId : require_network_dc_dcId.downloadDcId;
 		let best = [];
 		let bestLoad = Infinity;
 		for (let index = 0; index < count; index++) {
@@ -159,6 +187,63 @@ var FileTransfers = class {
 			} else if (slot.load === bestLoad) best.push(slot);
 		}
 		return best[Math.floor(Math.random() * best.length)];
+	}
+	uploadSlot(dcId) {
+		const count = this.sessionCount("upload", dcId);
+		const now = Date.now();
+		let best;
+		let bestRank;
+		for (let index = 0; index < count; index++) {
+			const slot = this.client._network.getSession(require_network_dc_dcId.uploadDcId(dcId, index));
+			const health = this.slotHealth(slot);
+			const penalized = health.avoidUntil > now;
+			const rank = [
+				slot.load,
+				penalized ? 1 : 0,
+				slot === this.preferredUploadSlot ? 0 : 1,
+				health.failures,
+				penalized ? health.avoidUntil : 0,
+				index
+			];
+			if (!best || compareSlotRank(rank, bestRank) < 0) {
+				best = slot;
+				bestRank = rank;
+			}
+		}
+		return best;
+	}
+	slotHealth(slot) {
+		let health = this.uploadSlotHealth.get(slot);
+		if (!health) {
+			health = {
+				failures: 0,
+				slowStreak: 0,
+				avoidUntil: 0
+			};
+			this.uploadSlotHealth.set(slot, health);
+		}
+		return health;
+	}
+	noteUploadSlotSuccess(slot, latencyMs) {
+		const health = this.slotHealth(slot);
+		if (latencyMs > this.uploadSlowPartMs) {
+			health.failures = 0;
+			health.slowStreak++;
+			health.avoidUntil = Date.now() + uploadSlotCooldown(health.slowStreak);
+			if (this.preferredUploadSlot === slot) this.preferredUploadSlot = void 0;
+			return;
+		}
+		health.failures = 0;
+		health.slowStreak = 0;
+		health.avoidUntil = 0;
+		this.preferredUploadSlot = slot;
+	}
+	noteUploadSlotFailure(slot) {
+		const health = this.slotHealth(slot);
+		health.failures++;
+		health.slowStreak = 0;
+		health.avoidUntil = Date.now() + uploadSlotCooldown(health.failures);
+		if (this.preferredUploadSlot === slot) this.preferredUploadSlot = void 0;
 	}
 	uploadConcurrencyLimit() {
 		if (this.premium) return UPLOAD_CONCURRENCY_PREMIUM;
@@ -264,7 +349,7 @@ var FileTransfers = class {
 			try {
 				const session = await slot.ensureConnected();
 				const request = build();
-				result = await this.send(session, slot, request, signal);
+				result = await this.send(session, slot, request, signal, isUpload ? this.uploadPartTimeoutMs : 0);
 				if (isUpload && result !== true) {
 					const error = new Error(`Telegram refused upload part ${request?.filePart ?? "?"}`);
 					error.code = "UPLOAD_PART_REFUSED";
@@ -278,18 +363,23 @@ var FileTransfers = class {
 				if (isUpload) this.releaseUpload();
 			}
 			if (succeeded) {
-				if (isUpload) this.noteUploadSuccess();
+				if (isUpload) {
+					this.noteUploadSlotSuccess(slot, Date.now() - attemptStartedAt);
+					this.noteUploadSuccess();
+				}
 				return result;
 			}
 			const error = failure;
 			if (signal?.aborted || error instanceof require_errors_FileErrors.MediaAbortError) throw new require_errors_FileErrors.MediaAbortError();
 			if (error instanceof require_errors_RPCErrorList.FileMigrateError) throw error;
+			const flood = floodSeconds(error);
+			if (isUpload && flood === void 0 && !isLostSession(error)) this.noteUploadSlotFailure(slot);
 			if (isLostSession(error)) {
 				if (++lostSessions > MAX_LOST_SESSIONS) throw error;
 				continue;
 			}
 			const fetchTimeout = isFetchTimeout(error);
-			const flood = floodSeconds(error);
+			const uploadTimeout = isUpload && isUploadTimeout(error);
 			const premiumWait = /^FLOOD_PREMIUM_WAIT_/.test(error.errorMessage ?? "");
 			if (flood !== void 0) {
 				if (premiumWait && !this.speedLimitLogged) {
@@ -314,11 +404,11 @@ var FileTransfers = class {
 				}
 				continue;
 			}
-			if (!isRetryableServerError(error) && !fetchTimeout && !isUploadRefused(error)) throw error;
+			if (!isRetryableServerError(error) && !fetchTimeout && !uploadTimeout && !isUploadRefused(error)) throw error;
 			const delayS = backoffS;
 			if (backoffS < 60) backoffS *= 2;
-			const countedMs = fetchTimeout ? Date.now() - attemptStartedAt + delayS * 1e3 : delayS * 1e3;
-			const effectiveBudget = fetchTimeout ? budget * 3 : budget;
+			const countedMs = fetchTimeout || uploadTimeout ? Date.now() - attemptStartedAt + delayS * 1e3 : delayS * 1e3;
+			const effectiveBudget = fetchTimeout ? budget * 3 : uploadTimeout ? Math.max(budget, UPLOAD_STALL_BUDGET_MS) : budget;
 			if (waited + countedMs > effectiveBudget) throw error;
 			waited += countedMs;
 			this.client._log.debug(`${kind} part on dc ${dcId} retries in ${delayS}s: ${error.message}`);
@@ -329,31 +419,53 @@ var FileTransfers = class {
 			}
 		}
 	}
-	send(session, slot, request, signal) {
+	send(session, slot, request, signal, timeoutMs = 0) {
 		if (signal?.aborted) return Promise.reject(new require_errors_FileErrors.MediaAbortError());
 		const state = new require_network_mtproto_RequestState.RequestState(request);
 		session.addStateToQueue(state);
 		return new Promise((resolve, reject) => {
+			let settled = false;
+			let timer;
+			let offDeath = () => {};
 			const cleanup = () => {
+				if (timer !== void 0) clearTimeout(timer);
 				offDeath();
 				signal?.removeEventListener("abort", onAbort);
 			};
-			const offDeath = slot.onDeath((reason) => {
+			const finish = (handler, value) => {
+				if (settled) return;
+				settled = true;
 				cleanup();
-				reject(new require_network_dc_SessionSlot.SlotRemovedError(reason));
-			});
-			const onAbort = () => {
-				cleanup();
-				session.cancelRequest(state, new require_errors_FileErrors.MediaAbortError());
-				reject(new require_errors_FileErrors.MediaAbortError());
+				handler(value);
 			};
-			signal?.addEventListener("abort", onAbort, { once: true });
-			state.promise.then((value) => {
+			const onAbort = () => {
+				if (settled) return;
+				settled = true;
 				cleanup();
-				resolve(value);
-			}, (error) => {
-				cleanup();
+				const error = new require_errors_FileErrors.MediaAbortError();
+				session.cancelRequest(state, error);
 				reject(error);
+			};
+			offDeath = slot.onDeath((reason) => {
+				finish(reject, new require_network_dc_SessionSlot.SlotRemovedError(reason));
+			});
+			if (settled) return;
+			signal?.addEventListener("abort", onAbort, { once: true });
+			if (timeoutMs > 0) {
+				timer = setTimeout(() => {
+					if (settled) return;
+					settled = true;
+					cleanup();
+					const error = uploadTimeoutError(timeoutMs, request);
+					session.cancelRequest(state, error);
+					reject(error);
+				}, timeoutMs);
+				timer.unref?.();
+			}
+			state.promise.then((value) => {
+				finish(resolve, value);
+			}, (error) => {
+				finish(reject, error);
 			});
 		});
 	}
@@ -364,6 +476,8 @@ var FileTransfers = class {
 		this.uploadSuccesses = 0;
 		this.uploadConcurrency = void 0;
 		this.lastUploadFloodAt = -Infinity;
+		this.uploadSlotHealth = /* @__PURE__ */ new WeakMap();
+		this.preferredUploadSlot = void 0;
 		this.wakeUploadWaiters();
 	}
 };
