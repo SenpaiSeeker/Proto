@@ -15,9 +15,13 @@ require("../../network/index.js");
 const require_client_rpc_RpcCallControl = require("./RpcCallControl.js");
 const require_client_methods_uploads = require("../methods/uploads.js");
 // teleproto/client/rpc/invoke.ts
+const isTelegramInternalError = (e) => e instanceof require_errors_RPCBaseErrors.ServerError || e?.errorMessage === "RPC_CALL_FAIL" || e?.errorMessage === "RPC_MCGET_FAIL";
 const telegramInternalErrors = async (e, ctx) => {
-	if (!(e instanceof require_errors_RPCBaseErrors.ServerError || e.errorMessage === "RPC_CALL_FAIL" || e.errorMessage === "RPC_MCGET_FAIL")) return false;
-	ctx.client._log.warn(`Telegram is having internal issues ${e.constructor.name} (Caused by ${ctx.request.className})`);
+	if (!isTelegramInternalError(e)) return false;
+	const failedAttempt = ctx.attempt ?? 1;
+	const attempts = ctx.attempts ?? 0;
+	const progress = attempts > 0 ? ` (failed attempt ${failedAttempt}/${attempts})` : "";
+	ctx.client._log.info(`Telegram is having internal issues ${e.constructor.name} (Caused by ${ctx.request.className}); retrying in 2s${progress}`);
 	await ctx.control.sleep(2e3);
 	return true;
 };
@@ -133,6 +137,8 @@ async function invoke(client, request, dcId, otherSender, options = {}) {
 		const attempts = options.maxRetryCount === void 0 ? client._requestRetries : options.maxRetryCount + 1;
 		let attempt = 0;
 		for (attempt = 0; attempt < attempts; attempt++) {
+			ctx.attempt = attempt + 1;
+			ctx.attempts = attempts;
 			control.check();
 			ctx.sender.addStateToQueue(state);
 			try {
@@ -160,7 +166,13 @@ async function invoke(client, request, dcId, otherSender, options = {}) {
 			} catch (e) {
 				control.check();
 				if ((e instanceof require_errors_RPCErrorList.FloodWaitError || e instanceof require_errors_RPCErrorList.FloodTestPhoneWaitError) && client.updateManager.handleChannelFloodWait(request, e.seconds)) throw e;
-				if (attempt + 1 >= attempts) throw e;
+				if (attempt + 1 >= attempts) {
+					if (isTelegramInternalError(e)) {
+						const attemptLabel = `${attempts} attempt${attempts === 1 ? "" : "s"}`;
+						client._log.warn(`Telegram is having internal issues ${e.constructor.name} (Caused by ${ctx.request.className}) after ${attemptLabel}; request failed`);
+					}
+					throw e;
+				}
 				let recovered = false;
 				for (const policy of INVOKE_ERROR_POLICIES) {
 					try {

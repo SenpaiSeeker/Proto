@@ -3,5 +3,5 @@ Object.defineProperties(exports, {
 	[Symbol.toStringTag]: { value: "Module" }
 });
 // teleproto/Version.ts
-const version = "1.234.0-seeker.15";
+const version = "1.234.0-seeker.16";
 exports.version = version;

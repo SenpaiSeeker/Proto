@@ -316,3 +316,36 @@ Upload requests now choose slots by health:
 `FileTransferOptions` adds optional `uploadPartTimeoutMs` and
 `uploadSlowPartMs` overrides for tests; production defaults stay at 30 seconds
 and 8 seconds.
+
+
+## 12. Retry lifecycle logging for transient Telegram internal errors
+
+`teleproto/client/rpc/invoke.ts`
+
+`invoke` already retries retryable Telegram server failures up to
+`requestRetries` (five attempts with two-second pauses). However,
+`telegramInternalErrors` logged a `WARNING` for every failed attempt before the
+retry loop ran, so a single transient `PersistentTimestampOutdatedError` from
+`updates.GetChannelDifference` produced an alarming warning even when the next
+attempt succeeded two seconds later. A live audit captured 885
+channel-difference invocations succeeding with no outer difference failures;
+the two captured warnings were first-attempt failures that recovered on the
+next attempt. The error is a transient Telegram server-side internal
+replication issue and upstream clients also retry it.
+
+The retry policy now distinguishes attempt-level retries from terminal
+failure:
+
+- Each retried internal error is logged at `INFO` with the error class,
+  request class, and failed-attempt count (`failed attempt N/M`) before the
+  existing two-second pause. The event stays visible in normal `INFO` logs; it
+  is not muted or hidden.
+- If all retries are exhausted, `invoke` logs one `WARNING` with the error
+  class, request class, and total attempts, then rethrows the original error
+  unchanged.
+- Retry counts, the two-second delay, error classification, options, and
+  thrown errors are unchanged.
+
+`scripts/verifyInvokeRetries.ts` covers recovery on retry, terminal exhaustion
+after the configured attempts, non-internal errors passing through without
+retry logging, and preservation of the original thrown error object.
